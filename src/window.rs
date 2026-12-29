@@ -112,20 +112,23 @@ impl Application for App {
                 return Task::batch([calls, self.exchange()]);
             }
             Message::CallsLoaded(calls) => self.calls = calls,
-            Message::ServiceChecked(true) | Message::CloseError => self.error = None,
+            Message::ServiceChecked(true) => {}
+            Message::CloseError => self.error = None,
             Message::ServiceChecked(false) => {
                 self.error = Some("Служба zone300 не працює: навушники не підключатимуться самі.".into());
             }
             Message::Refresh => {
+                self.error = None;
                 self.model.stale = true;
                 return self.exchange();
             }
             Message::Read(result) => {
-                self.error = result.as_ref().err().cloned();
-                self.model.read(result.ok());
+                // Вдале читання помилку не стирає: після невдалого запису ми самі перечитуємо навушники.
+                self.model.read(result.map_err(|e| self.error = Some(e)).ok());
                 return self.exchange();
             }
             Message::Changed(setting, value) => {
+                self.error = None;
                 let generation = self.model.changed(setting, value);
                 return cosmic::task::future(async move {
                     tokio::time::sleep(SETTLE).await;
@@ -138,7 +141,7 @@ impl Application for App {
             }
             Message::Written { done, error } => {
                 self.model.written(&done, error.is_some());
-                self.error = error;
+                self.error = error.or(self.error.take());
                 return self.exchange();
             }
             Message::SetConfig(key, value) => self.set_config(key, value),
@@ -267,5 +270,33 @@ impl App {
             Message::TestDone(result.await)
         });
         Task::batch([cosmic::task::stream(steps), run])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn error_stays_until_next_action() {
+        let mut app = App {
+            core: Core::default(),
+            cfg: Config::default(),
+            model: Model::default(),
+            error: None,
+            test: None,
+            loudness: None,
+            calls: vec![],
+        };
+        let failed = || Message::Written { done: vec![], error: Some("не вийшло".into()) };
+        let _ = app.update(failed());
+        let _ = app.update(Message::Read(Ok(Values::default())));
+        let _ = app.update(Message::ServiceChecked(true));
+        assert_eq!(app.error.as_deref(), Some("не вийшло"));
+        let _ = app.update(Message::Changed(Setting::Sleep, Value::Number(30)));
+        assert_eq!(app.error, None);
+        let _ = app.update(failed());
+        let _ = app.update(Message::CloseError);
+        assert_eq!(app.error, None);
     }
 }
