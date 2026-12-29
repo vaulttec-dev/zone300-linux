@@ -1,0 +1,93 @@
+гру 29 18:21:08.045515 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:640.60 target:640 level:569.70 buffer:582 spike:243 corr:2.19768e-05
+гру 29 18:21:09.048083 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:639.46 target:640 level:649.45 buffer:499 spike:243 corr:-8.16512e-07
+гру 29 18:21:09.630422 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:677:add_data]: 0x0: failed to decode data: -22
+гру 29 18:21:09.640394 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:604:decode_data]: 0x0: lost packets:1 (11704 -> 11705)
+гру 29 18:21:09.640409 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:569:produce_plc_data]: 0x0: produced PLC audio, frames:120
+гру 29 18:21:09.720425 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:677:add_data]: 0x0: failed to decode data: -22
+гру 29 18:21:09.730377 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:604:decode_data]: 0x0: lost packets:1 (11716 -> 11717)
+гру 29 18:21:09.730392 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:569:produce_plc_data]: 0x0: produced PLC audio, frames:120
+гру 29 18:21:10.010403 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:677:add_data]: 0x0: failed to decode data: -22
+гру 29 18:21:10.020403 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:604:decode_data]: 0x0: lost packets:1 (11755 -> 11756)
+гру 29 18:21:10.020418 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:569:produce_plc_data]: 0x0: produced PLC audio, frames:120
+гру 29 18:21:10.051237 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:626.51 target:640 level:571.10 buffer:536 spike:243 corr:-0.000283176
+гру 29 18:21:11.053909 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:621.62 target:640 level:657.35 buffer:694 spike:243 corr:-0.00042375
+гру 29 18:21:12.056984 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:624.79 target:640 level:664.28 buffer:491 spike:243 corr:-0.000397625
+гру 29 18:21:13.059955 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:629.03 target:320 level:588.72 buffer:408 spike:193 corr:4.30648e-05
+гру 29 18:21:14.062161 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:630.24 target:320 level:621.88 buffer:566 spike:193 corr:0.000788449
+гру 29 18:21:15.063736 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:622.11 target:320 level:565.42 buffer:603 spike:193 corr:0.00133119
+гру 29 18:21:16.064906 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:605.73 target:320 level:621.24 buffer:520 spike:193 corr:0.00167388
+гру 29 18:21:17.010355 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:677:add_data]: 0x0: failed to decode data: -22
+гру 29 18:21:17.020323 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:604:decode_data]: 0x0: lost packets:1 (12688 -> 12689)
+гру 29 18:21:17.020340 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:569:produce_plc_data]: 0x0: produced PLC audio, frames:120
+гру 29 18:21:17.065803 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:581.14 target:320 level:553.02 buffer:438 spike:193 corr:0.00179874
+гру 29 18:21:17.190358 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:677:add_data]: 0x0: failed to decode data: -22
+гру 29 18:21:17.200345 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:604:decode_data]: 0x0: lost packets:1 (12712 -> 12713)
+гру 29 18:21:17.200375 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:569:produce_plc_data]: 0x0: produced PLC audio, frames:120
+гру 29 18:21:17.390320 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:677:add_data]: 0x0: failed to decode data: -22
+гру 29 18:21:17.400308 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:604:decode_data]: 0x0: lost packets:1 (12739 -> 12740)
+гру 29 18:21:17.400323 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:569:produce_plc_data]: 0x0: produced PLC audio, frames:120
+гру 29 18:21:17.910328 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:677:add_data]: 0x0: failed to decode data: -22
+гру 29 18:21:17.920298 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:604:decode_data]: 0x0: lost packets:1 (12808 -> 12809)
+гру 29 18:21:17.920312 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:569:produce_plc_data]: 0x0: produced PLC audio, frames:120
+гру 29 18:21:18.020381 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:677:add_data]: 0x0: failed to decode data: -22
+гру 29 18:21:18.030336 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:604:decode_data]: 0x0: lost packets:1 (12822 -> 12823)
+гру 29 18:21:18.030356 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:569:produce_plc_data]: 0x0: produced PLC audio, frames:120
+гру 29 18:21:18.066673 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:550.36 target:320 level:484.43 buffer:355 spike:193 corr:0.00173095
+гру 29 18:21:19.067587 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:526.52 target:320 level:536.66 buffer:512 spike:193 corr:0.00174268
+гру 29 18:21:19.080347 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:677:add_data]: 0x0: failed to decode data: -22
+гру 29 18:21:19.090286 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:604:decode_data]: 0x0: lost packets:1 (12964 -> 12965)
+гру 29 18:21:19.090300 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:569:produce_plc_data]: 0x0: produced PLC audio, frames:120
+гру 29 18:21:19.190308 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:677:add_data]: 0x0: failed to decode data: -22
+гру 29 18:21:19.201302 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:604:decode_data]: 0x0: lost packets:1 (12979 -> 12980)
+гру 29 18:21:19.201324 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:569:produce_plc_data]: 0x0: produced PLC audio, frames:120
+гру 29 18:21:19.330284 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:677:add_data]: 0x0: failed to decode data: -22
+гру 29 18:21:19.330295 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:604:decode_data]: 0x0: lost packets:1 (12997 -> 12998)
+гру 29 18:21:19.330304 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:569:produce_plc_data]: 0x0: produced PLC audio, frames:120
+гру 29 18:21:19.500359 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:677:add_data]: 0x0: failed to decode data: -22
+гру 29 18:21:19.510280 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:604:decode_data]: 0x0: lost packets:1 (13020 -> 13021)
+гру 29 18:21:19.510292 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:569:produce_plc_data]: 0x0: produced PLC audio, frames:120
+гру 29 18:21:19.580303 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:677:add_data]: 0x0: failed to decode data: -22
+гру 29 18:21:19.590308 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:604:decode_data]: 0x0: lost packets:1 (13030 -> 13031)
+гру 29 18:21:19.590324 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:569:produce_plc_data]: 0x0: produced PLC audio, frames:120
+гру 29 18:21:19.690313 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:677:add_data]: 0x0: failed to decode data: -22
+гру 29 18:21:19.690331 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:604:decode_data]: 0x0: lost packets:1 (13045 -> 13046)
+гру 29 18:21:19.690343 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:569:produce_plc_data]: 0x0: produced PLC audio, frames:120
+гру 29 18:21:20.068623 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:498.22 target:320 level:510.82 buffer:310 spike:193 corr:0.00159649
+гру 29 18:21:21.069766 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:473.50 target:320 level:405.53 buffer:227 spike:193 corr:0.00146652
+гру 29 18:21:22.070993 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:450.80 target:320 level:423.83 buffer:384 spike:193 corr:0.00132281
+гру 29 18:21:23.072420 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:429.05 target:320 level:364.25 buffer:422 spike:193 corr:0.00114764
+гру 29 18:21:24.074037 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:409.60 target:320 level:427.27 buffer:339 spike:193 corr:0.000973265
+гру 29 18:21:25.075805 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:392.82 target:320 level:373.21 buffer:256 spike:193 corr:0.000812311
+гру 29 18:21:26.077721 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:378.20 target:320 level:321.07 buffer:174 spike:193 corr:0.000659659
+гру 29 18:21:27.079792 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:366.83 target:320 level:392.02 buffer:331 spike:193 corr:0.000544409
+гру 29 18:21:28.081959 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:357.40 target:320 level:303.85 buffer:248 spike:193 corr:0.000445061
+гру 29 18:21:29.084237 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:349.46 target:320 level:378.04 buffer:286 spike:193 corr:0.000356747
+гру 29 18:21:29.700235 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:677:add_data]: 0x0: failed to decode data: -22
+гру 29 18:21:29.710179 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:604:decode_data]: 0x0: lost packets:1 (14380 -> 14381)
+гру 29 18:21:29.710193 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:569:produce_plc_data]: 0x0: produced PLC audio, frames:120
+гру 29 18:21:30.086591 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:342.43 target:320 level:333.09 buffer:203 spike:193 corr:0.000269632
+гру 29 18:21:31.089150 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:337.47 target:320 level:289.52 buffer:240 spike:193 corr:0.000212131
+гру 29 18:21:32.091521 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:334.14 target:320 level:325.95 buffer:278 spike:193 corr:0.000179567
+гру 29 18:21:33.093992 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:331.07 target:320 level:283.84 buffer:195 spike:193 corr:0.000144712
+гру 29 18:21:34.096534 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:328.67 target:320 level:361.82 buffer:352 spike:193 corr:0.000117456
+гру 29 18:21:35.099107 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:327.14 target:320 level:360.62 buffer:150 spike:193 corr:0.000103433
+гру 29 18:21:36.101682 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:325.01 target:320 level:359.27 buffer:307 spike:193 corr:7.26912e-05
+гру 29 18:21:37.104271 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:323.87 target:320 level:318.63 buffer:224 spike:193 corr:5.90488e-05
+гру 29 18:21:38.106885 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:322.82 target:320 level:277.92 buffer:262 spike:193 corr:4.50287e-05
+гру 29 18:21:39.109501 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:322.35 target:320 level:357.37 buffer:179 spike:193 corr:4.11943e-05
+гру 29 18:21:40.112153 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:321.29 target:320 level:276.72 buffer:216 spike:193 corr:2.39221e-05
+гру 29 18:21:41.114799 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:320.94 target:320 level:356.63 buffer:374 spike:193 corr:1.96449e-05
+гру 29 18:21:42.117433 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:321.22 target:320 level:356.30 buffer:171 spike:193 corr:2.83315e-05
+гру 29 18:21:43.120339 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:321.07 target:320 level:275.74 buffer:88 spike:193 corr:2.79557e-05
+гру 29 18:21:44.122693 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:320.59 target:320 level:316.02 buffer:246 spike:193 corr:1.97984e-05
+гру 29 18:21:45.125341 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:320.15 target:320 level:275.86 buffer:283 spike:193 corr:1.15963e-05
+гру 29 18:21:46.127989 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:320.40 target:320 level:355.73 buffer:200 spike:193 corr:1.74579e-05
+гру 29 18:21:47.130649 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:319.94 target:320 level:275.60 buffer:238 spike:193 corr:8.05181e-06
+гру 29 18:21:47.860034 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:677:add_data]: 0x0: failed to decode data: -22
+гру 29 18:21:47.860051 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:604:decode_data]: 0x0: lost packets:1 (16801 -> 16802)
+гру 29 18:21:47.860062 host wireplumber[1]: D spa.bluez5.source.media [media-source.c:569:produce_plc_data]: 0x0: produced PLC audio, frames:120
+гру 29 18:21:48.133320 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:319.82 target:320 level:355.75 buffer:395 spike:193 corr:5.53025e-06
+гру 29 18:21:49.135971 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:320.10 target:320 level:355.73 buffer:192 spike:193 corr:1.12719e-05
+гру 29 18:21:50.138683 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:319.68 target:320 level:275.36 buffer:110 spike:193 corr:2.58982e-06
+гру 29 18:21:51.141289 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:320.35 target:320 level:315.73 buffer:267 spike:193 corr:1.64716e-05
+гру 29 18:21:52.143960 host wireplumber[1]: D spa.bluez5.source.media [decode-buffer.h:350:spa_bt_decode_buffer_process]: 0x0 avg:320.36 target:320 level:272.04 buffer:304 spike:193 corr:1.67117e-05

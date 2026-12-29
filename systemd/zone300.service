@@ -1,0 +1,15 @@
+[Unit]
+Description=Навушники Logitech Zone 300: автопідключення й журнал якості
+After=wireplumber.service pipewire-pulse.service
+
+[Service]
+Environment=PYTHONPATH=%h/.local/share/zone300
+ExecStart=/usr/bin/python3 -m zone300 daemon
+# Якщо службу вбито посеред дзвінка, повертаємо звичайну докладність журналу WirePlumber.
+ExecStopPost=-/usr/bin/wpctl set-log-level 2
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target
