@@ -1,9 +1,13 @@
 //! Доступ до `PipeWire`, `WirePlumber` і журналу ядра через їхні програми. Усе працює без root.
 
+use std::fs;
+use std::path::Path;
 use std::time::Duration;
 
 use tokio::process::Command;
 use tokio::time::timeout;
+
+use crate::mic;
 
 const LOG_NORMAL: &str = "2";
 const LOG_LOSSES: &str = "2,spa.bluez5.source.media:4";
@@ -28,7 +32,7 @@ pub async fn rssi(address: &str) -> Option<i32> {
 }
 
 /// Ім'я вузла навушників у виводі `pactl list ... short`.
-fn pick_node(listing: &str, prefix: &str, address: &str) -> Option<String> {
+pub fn pick_node(listing: &str, prefix: &str, address: &str) -> Option<String> {
     let address = address.to_uppercase();
     let underscored = address.replace(':', "_");
     let mut names = listing.lines().filter_map(|line| line.split('\t').nth(1));
@@ -41,7 +45,15 @@ fn pick_node(listing: &str, prefix: &str, address: &str) -> Option<String> {
     found.map(str::to_owned)
 }
 
+/// Мікрофон, з якого пишуть програми: наш після шумоподавлення, а якщо його немає — самі навушники.
 pub async fn mic_source(address: &str) -> Option<String> {
+    let sources = run("pactl", &["list", "sources", "short"]).await?;
+    let ours = sources.lines().any(|line| line.split('\t').nth(1) == Some(mic::SOURCE));
+    if ours { Some(mic::SOURCE.into()) } else { pick_node(&sources, "bluez_input", address) }
+}
+
+/// Мікрофон самих навушників.
+pub async fn headset_mic(address: &str) -> Option<String> {
     pick_node(&run("pactl", &["list", "sources", "short"]).await?, "bluez_input", address)
 }
 
@@ -64,9 +76,13 @@ pub async fn defaults() -> Defaults {
     }
 }
 
+pub async fn set_default_source(source: &str) -> bool {
+    run("pactl", &["set-default-source", source]).await.is_some()
+}
+
 pub async fn set_defaults(sink: &str, source: &str) -> bool {
     let sink_ok = run("pactl", &["set-default-sink", sink]).await.is_some();
-    run("pactl", &["set-default-source", source]).await.is_some() && sink_ok
+    set_default_source(source).await && sink_ok
 }
 
 /// «Volume: front-left: 65536 / 100% / 0.00 dB» → 100
@@ -86,6 +102,38 @@ pub async fn set_mic_level(source: &str, percent: u8) {
 /// Чи пише `WirePlumber` про кожен втрачений голосовий пакет.
 pub async fn log_losses(on: bool) {
     run("wpctl", &["set-log-level", if on { LOG_LOSSES } else { LOG_NORMAL }]).await;
+}
+
+/// Чи `WirePlumber` сам перемикає навушники в режим дзвінка, коли програма вмикає їхній мікрофон.
+const AUTOSWITCH: &str = "bluetooth.autoswitch-to-headset-profile";
+/// Файл-позначка: автоперемикання вимкнули ми, а не людина.
+const AUTOSWITCH_OFF: &str = "autoswitch-off";
+
+/// Лишає навушники в режимі якісного звуку, хай би що робили програми. Діє до [`allow_call_mode`].
+pub async fn forbid_call_mode(state: &Path, address: &str) {
+    let on = run("wpctl", &["settings", AUTOSWITCH]).await.is_some_and(|out| out.contains("true"));
+    if on && fs::write(state.join(AUTOSWITCH_OFF), "").is_ok() {
+        run("wpctl", &["settings", AUTOSWITCH, "false"]).await;
+    }
+    let card = format!("bluez_card.{}", address.replace(':', "_"));
+    let cards = run("pactl", &["list", "cards"]).await.unwrap_or_default();
+    if active_profile(&cards, &card).is_some_and(|p| p.starts_with("headset")) {
+        run("pactl", &["set-card-profile", &card, "a2dp-sink"]).await;
+    }
+}
+
+pub async fn allow_call_mode(state: &Path) {
+    let marker = state.join(AUTOSWITCH_OFF);
+    if marker.exists() && run("wpctl", &["settings", AUTOSWITCH, "true"]).await.is_some() {
+        let _ = fs::remove_file(marker); // лишиться — спробуємо ще раз наступного разу
+    }
+}
+
+/// Активний профіль картки у виводі `pactl list cards`.
+fn active_profile<'a>(cards: &'a str, card: &str) -> Option<&'a str> {
+    let ours =
+        cards.split("\n\n").find(|c| c.lines().any(|l| l.trim().strip_prefix("Name: ") == Some(card)))?;
+    ours.lines().find_map(|line| line.trim().strip_prefix("Active Profile: "))
 }
 
 pub async fn service_active() -> bool {
@@ -115,5 +163,13 @@ mod tests {
             Some(100)
         );
         assert_eq!(first_percent("No such entity"), None);
+    }
+
+    #[test]
+    fn profile_of_our_card() {
+        let cards = "Card #1\n\tName: alsa\n\tActive Profile: off\n\n\
+                     Card #2\n\tName: bluez_card.A1\n\tActive Profile: headset-head-unit\n\tPorts:\n";
+        assert_eq!(active_profile(cards, "bluez_card.A1"), Some("headset-head-unit"));
+        assert_eq!(active_profile(cards, "bluez_card.B2"), None);
     }
 }

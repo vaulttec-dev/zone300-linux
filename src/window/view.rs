@@ -8,10 +8,12 @@ use cosmic::{Element, theme};
 use super::model::Link;
 use super::{App, ConfigValue, Message};
 use crate::headset::{BANDS, SIDETONE_MAX, SLEEP_CHOICES, Setting, Value};
+use crate::mic;
 use crate::mictest::{self, Step};
 use crate::report;
 
 const BAND_NAMES: [&str; BANDS] = ["Низькі", "Нижні середні", "Середні", "Верхні середні", "Високі"];
+const NOISE_LEVELS: [&str; mic::LEVELS as usize] = ["вимкнено", "легке", "середнє", "сильне"];
 const PAGE_WIDTH: f32 = 640.0;
 
 pub fn refresh_button(app: &App) -> Element<'_, Message> {
@@ -77,7 +79,25 @@ fn microphone(app: &App) -> Element<'_, Message> {
     };
     let free = app.test.is_none() && app.model.link == Link::Ready && !app.model.busy;
     let start = button::suggested("Тест").on_press_maybe(free.then_some(Message::Test));
-    section().add(item::builder("Перевірка мікрофона").description(description).control(start)).into()
+    let noise = dropdown(&NOISE_LEVELS[..], Some(app.cfg.noise_suppression.into()), |i| {
+        Message::SetConfig("noise_suppression", ConfigValue::Number(i as u8)) // рівнів лише кілька
+    });
+    section()
+        .title("Мікрофон")
+        .add(item::builder("Перевірка").description(description).control(start))
+        .add(
+            item::builder("Шумоподавлення")
+                .description("Прибирає клавіатуру, вентилятор, вулицю")
+                .control(noise),
+        )
+        .add(
+            item::builder("Якісний звук разом із мікрофоном")
+                .description("Для ігор: звук не псується, але голос може трохи рватися")
+                .toggler(app.cfg.music_with_mic, |on| {
+                    Message::SetConfig("music_with_mic", ConfigValue::Flag(on))
+                }),
+        )
+        .into()
 }
 
 pub fn sleep_label(minutes: u8) -> String {
@@ -118,7 +138,8 @@ fn headset(app: &App) -> Element<'_, Message> {
         ])
         .spacing(theme::spacing().space_xs)
         .align_y(Alignment::Center);
-        let builder = item::builder(Setting::Sidetone.title()).description("0 — не чути себе в навушниках");
+        let builder = item::builder(Setting::Sidetone.title())
+            .description("Наскільки гучно ви чуєте себе. Інші цього не чують");
         list = list.add(builder.control(control));
     }
     for (setting, description) in [

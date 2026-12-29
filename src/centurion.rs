@@ -5,11 +5,11 @@
 //! Помилка: 00 | FF | індекс | виклик і мітка | код
 //! Звідки це відомо — docs/protocol.md.
 
-use std::fs::File;
+use std::fmt;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::time::{Duration, Instant};
-use std::{fmt, mem};
+
+use crate::bluetooth::{Socket, parse_address};
 
 const HEADER: u8 = 0x13;
 const FLAGS: u8 = 0xA0;
@@ -100,7 +100,7 @@ impl Link {
         // Ядро ще мить після закриття вважає канал зайнятим; так само, коли його тримає інша програма.
         let deadline = Instant::now() + BUSY_TIMEOUT;
         loop {
-            match Rfcomm::connect(address, SERIAL_CHANNEL) {
+            match connect(address, SERIAL_CHANNEL) {
                 Err(e) if e.kind() == io::ErrorKind::ResourceBusy && Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_millis(100));
                 }
@@ -144,10 +144,8 @@ impl Link {
     }
 }
 
-/// Сокет RFCOMM; у стандартній бібліотеці Bluetooth немає.
-struct Rfcomm(File);
-
 /// `struct sockaddr_rc` з ядра.
+#[derive(Clone, Copy)]
 #[repr(C)]
 struct SockaddrRc {
     family: libc::sa_family_t,
@@ -157,82 +155,17 @@ struct SockaddrRc {
 
 const BTPROTO_RFCOMM: libc::c_int = 3;
 
-/// "A1:02:…" → байти у зворотному порядку, як їх зберігає ядро.
-fn parse_address(text: &str) -> io::Result<[u8; 6]> {
-    let bytes: Option<Vec<u8>> = text.split(':').rev().map(|b| u8::from_str_radix(b, 16).ok()).collect();
-    bytes
-        .and_then(|b| b.try_into().ok())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("неправильна адреса {text}")))
+fn connect(address: &str, channel: u8) -> io::Result<Socket> {
+    let family = libc::AF_BLUETOOTH as libc::sa_family_t;
+    let target = SockaddrRc { family, address: parse_address(address)?, channel };
+    let socket = Socket::new(libc::SOCK_STREAM, BTPROTO_RFCOMM)?;
+    socket.connect(&target, CONNECT_TIMEOUT)?;
+    Ok(socket)
 }
 
-fn check(result: libc::c_int) -> io::Result<libc::c_int> {
-    if result < 0 { Err(io::Error::last_os_error()) } else { Ok(result) }
-}
-
-impl Rfcomm {
-    fn connect(address: &str, channel: u8) -> io::Result<Self> {
-        let target = SockaddrRc {
-            family: libc::AF_BLUETOOTH as libc::sa_family_t,
-            address: parse_address(address)?,
-            channel,
-        };
-        let kind = libc::SOCK_STREAM | libc::SOCK_CLOEXEC;
-        // SAFETY: аргументи — сталі; отриманий дескриптор одразу переходить у власність OwnedFd.
-        let fd =
-            unsafe { OwnedFd::from_raw_fd(check(libc::socket(libc::AF_BLUETOOTH, kind, BTPROTO_RFCOMM))?) };
-        let socket = Self(File::from(fd));
-        // Для RFCOMM цей час обмежує і саме підключення.
-        socket.set_timeout(libc::SO_SNDTIMEO, CONNECT_TIMEOUT)?;
-        // SAFETY: target живе до кінця виклику, а розмір — саме цієї структури.
-        check(unsafe {
-            libc::connect(
-                socket.0.as_raw_fd(),
-                (&raw const target).cast(),
-                mem::size_of::<SockaddrRc>() as libc::socklen_t,
-            )
-        })?;
-        Ok(socket)
-    }
-
-    fn set_timeout(&self, option: libc::c_int, timeout: Duration) -> io::Result<()> {
-        let value = libc::timeval {
-            tv_sec: timeout.as_secs().cast_signed(),
-            // нуль означав би «чекати вічно»
-            tv_usec: i64::from(timeout.subsec_micros().max(1)),
-        };
-        // SAFETY: value живе до кінця виклику, а розмір — саме цієї структури.
-        check(unsafe {
-            libc::setsockopt(
-                self.0.as_raw_fd(),
-                libc::SOL_SOCKET,
-                option,
-                (&raw const value).cast(),
-                mem::size_of::<libc::timeval>() as libc::socklen_t,
-            )
-        })?;
-        Ok(())
-    }
-}
-
-impl Read for Rfcomm {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.0.read(buffer)
-    }
-}
-
-impl Write for Rfcomm {
-    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        self.0.write(data)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.0.flush()
-    }
-}
-
-impl Channel for Rfcomm {
+impl Channel for Socket {
     fn set_read_timeout(&mut self, timeout: Duration) -> io::Result<()> {
-        self.set_timeout(libc::SO_RCVTIMEO, timeout)
+        Socket::set_read_timeout(self, timeout)
     }
 }
 
@@ -265,14 +198,5 @@ mod tests {
         bad[4] ^= 1;
         let mut stream = [&b"\x13\x99"[..], &bad, &pack(b"\0\x01\x02ok")].concat();
         assert_eq!(unpack(&mut stream), [b"\0\x01\x02ok"]);
-    }
-
-    #[test]
-    fn address_is_reversed() {
-        assert_eq!(parse_address("A1:02:03:04:05:06").unwrap(), [6, 5, 4, 3, 2, 0xA1]);
-        for bad in ["", "A1:02", "A1:02:03:04:05:06:07", "мак"] {
-            assert!(parse_address(bad).is_err(), "{bad}");
-        }
-        assert_eq!(mem::size_of::<SockaddrRc>(), 10);
     }
 }

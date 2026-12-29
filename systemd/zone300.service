@@ -4,8 +4,8 @@ After=wireplumber.service pipewire-pulse.service
 
 [Service]
 ExecStart=%h/.local/bin/zone300 daemon
-# Якщо службу вбито посеред дзвінка, повертаємо звичайну докладність журналу WirePlumber.
-ExecStopPost=-/usr/bin/wpctl set-log-level 2
+# Якщо службу вбито посеред дзвінка, повертаємо WirePlumber звичайні налаштування.
+ExecStopPost=-%h/.local/bin/zone300 cleanup
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=yes

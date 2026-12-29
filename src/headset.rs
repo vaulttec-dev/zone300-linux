@@ -100,7 +100,7 @@ impl Setting {
     pub fn title(self) -> &'static str {
         match self {
             Self::Sleep => "Вимикатися без звуку через",
-            Self::Sidetone => "Чути власний голос",
+            Self::Sidetone => "Свій голос у навушниках",
             Self::Voice => "Голосові підказки",
             Self::RotateMute => "Вимикати мікрофон поворотом",
             Self::Equalizer => "Еквалайзер",

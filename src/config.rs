@@ -7,6 +7,8 @@ use std::{env, fs, io};
 use serde::Deserialize;
 use toml_edit::{DocumentMut, Value, value};
 
+use crate::mic;
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -21,6 +23,10 @@ pub struct Config {
     pub max_interval: u32,
     /// Рівень мікрофона на початку дзвінка, %; 0 — не чіпати.
     pub mic_level: u8,
+    /// Шумоподавлення мікрофона: 0 — вимкнено, 1 — легке, 2 — середнє, 3 — сильне.
+    pub noise_suppression: u8,
+    /// Якісний звук у навушниках, навіть коли програма ввімкнула мікрофон.
+    pub music_with_mic: bool,
     /// Як часто писати замір під час дзвінка.
     pub sample_seconds: u32,
     /// Розмір одного файла журналу; зберігаються чотири.
@@ -36,6 +42,8 @@ impl Default for Config {
             make_default: true,
             max_interval: 300,
             mic_level: 100,
+            noise_suppression: 0,
+            music_with_mic: false,
             sample_seconds: 15,
             keep_mb: 5,
         }
@@ -75,6 +83,9 @@ impl Config {
         let cfg: Self = toml_edit::de::from_str(text).map_err(|e| e.message().to_string())?;
         if cfg.mic_level > 100 {
             return Err("mic_level має бути від 0 до 100".into());
+        }
+        if cfg.noise_suppression >= mic::LEVELS {
+            return Err(format!("noise_suppression має бути від 0 до {}", mic::LEVELS - 1));
         }
         if cfg.sample_seconds < 3 || cfg.max_interval < 30 || cfg.keep_mb < 1 {
             return Err("sample_seconds ≥ 3, max_interval ≥ 30, keep_mb ≥ 1".into());

@@ -1,6 +1,6 @@
 [package]
 name = "zone300"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.93"
 description = "Навушники Logitech Zone 300 під Linux: налаштування, автопідключення й журнал якості дзвінків"
@@ -21,6 +21,10 @@ tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "sign
 toml_edit = { version = "0.23", features = ["serde"] }
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 futures-util = "0.3"
+# Шумоподавлення голосу; на crates.io лише стара версія без моделі.
+deep_filter = { git = "https://github.com/Rikorose/DeepFilterNet", rev = "978576aa8400552a4ce9730838c635aa30db5e61", default-features = false, features = ["tract", "default-model"] }
+ndarray = "0.15" # той самий, що в deep_filter
+pipewire = { version = "0.10", features = ["v0_3_49"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 [dependencies.libcosmic]

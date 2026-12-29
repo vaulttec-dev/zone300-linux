@@ -17,10 +17,11 @@ use zbus::{Connection, MatchRule, Message, MessageStream};
 
 use crate::bluez::{self, ADAPTER, BATTERY, BLUEZ, DEVICE, Device, PROPERTIES};
 use crate::config::{self, Config};
-use crate::losses::{self, STARTUP_S};
+use crate::losses::{self, Loss, STARTUP_S};
+use crate::mic::{Input, Mic};
 use crate::policy::ReconnectPolicy;
 use crate::store::{CallEnd, Event, Store, unix_time};
-use crate::{hci, system};
+use crate::{hci, mic, system};
 
 const TRANSPORT: &str = "org.bluez.MediaTransport1";
 /// З'являється на адаптері, коли `PipeWire` готовий приймати звук.
@@ -41,6 +42,8 @@ enum Wake {
 enum Line {
     /// Діагностика `PipeWire`: час і текст.
     Audio(f64, String),
+    /// Кадр, утрачений у каналі, який ми відкрили самі.
+    Lost(Loss),
     Kernel(String),
 }
 
@@ -114,6 +117,10 @@ impl Call {
                 self.window.feed(*ts, text);
                 self.all.feed(*ts, text);
             }
+            Line::Lost(loss) if loss.0 >= self.started + STARTUP_S => {
+                self.window.losses.push(*loss);
+                self.all.losses.push(*loss);
+            }
             Line::Kernel(text) if text.contains("corrupted SCO packet") => self.kernel_corrupted += 1,
             _ => {}
         }
@@ -170,12 +177,17 @@ pub struct Daemon {
     last_audio: Option<f64>,
     call: Option<Call>,
     route_until: Option<Instant>,
+    mic: Option<Mic>,
+    mic_losses: UnboundedSender<Loss>,
+    /// Типовим був мікрофон навушників, і після зміни режиму ним має стати новий.
+    adopt_mic: bool,
 }
 
 impl Daemon {
     pub async fn run(cfg: Config, store: Store) -> zbus::Result<()> {
         let bus = Connection::system().await?;
         let (wake, mut woken) = mpsc::unbounded_channel();
+        let (mic_losses, mut missing) = mpsc::unbounded_channel();
         let cfg_path = config::path();
         let mut daemon = Self {
             policy: ReconnectPolicy::new(Duration::from_secs(cfg.max_interval.into())),
@@ -192,6 +204,9 @@ impl Daemon {
             last_audio: None,
             call: None,
             route_until: None,
+            mic: None,
+            mic_losses,
+            adopt_mic: false,
         };
 
         let rule = |interface: &'static str, member: &'static str| {
@@ -224,6 +239,11 @@ impl Daemon {
                     Wake::Disconnected { by_sleep } => daemon.disconnected(by_sleep).await,
                     Wake::ConnectDone(result) => daemon.connect_done(result),
                 },
+                Some(loss) = missing.recv() => {
+                    if let Some(call) = &mut daemon.call {
+                        call.feed(&Line::Lost(loss));
+                    }
+                }
                 line = next_line(&mut daemon.call) => {
                     if let Some(call) = &mut daemon.call {
                         call.feed(&line);
@@ -233,6 +253,8 @@ impl Daemon {
             }
         }
         daemon.end_call("service_stop").await;
+        daemon.stop_mic().await;
+        system::allow_call_mode(&daemon.store.dir).await;
         daemon.log(Event::ServiceStop);
         Ok(())
     }
@@ -345,7 +367,7 @@ impl Daemon {
     /// Після підключення система часом лишає звук на іншому пристрої. Виправляємо один раз.
     async fn route(&mut self, address: &str) {
         let (Some(sink), Some(source)) =
-            (system::speaker_sink(address).await, system::mic_source(address).await)
+            (system::speaker_sink(address).await, self.microphone(address).await)
         else {
             return;
         };
@@ -439,11 +461,59 @@ impl Daemon {
         self.log(Event::ConnectAttempt { ok: error.is_none(), error });
     }
 
+    // --- мікрофон ---
+
+    /// Приводить власний мікрофон у відповідність до налаштувань і з'єднання.
+    async fn sync_mic(&mut self) {
+        let (noise, stereo) = (self.cfg.noise_suppression, self.cfg.music_with_mic);
+        let device = self.device.as_ref().filter(|d| d.connected && !self.sleeping && (stereo || noise > 0));
+        let input = device.map(|d| Input { address: d.address.clone(), stereo });
+        match (&self.mic, &input) {
+            (None, None) => return,
+            (Some(mic), Some(input)) if mic.input == *input && mic.is_running() => {
+                return mic.set_noise(noise);
+            }
+            _ => {}
+        }
+        if self.is_connected() {
+            let current = system::defaults().await.source.unwrap_or_default();
+            self.adopt_mic |= current == mic::SOURCE || current.starts_with("bluez_input");
+        }
+        self.stop_mic().await;
+        match &input {
+            Some(Input { address, stereo: true }) => system::forbid_call_mode(&self.store.dir, address).await,
+            _ => system::allow_call_mode(&self.store.dir).await,
+        }
+        self.mic = input.and_then(|input| match Mic::start(input, noise, self.mic_losses.clone()) {
+            Ok(mic) => Some(mic),
+            Err(e) => {
+                eprintln!("не вдалося ввімкнути власний мікрофон: {e}");
+                None
+            }
+        });
+    }
+
+    /// Зупинка чекає на потоки мікрофона, тому йде окремо від головного циклу.
+    async fn stop_mic(&mut self) {
+        if let Some(mic) = self.mic.take() {
+            let _ = tokio::task::spawn_blocking(move || drop(mic)).await;
+        }
+    }
+
+    /// Мікрофон, яким мають користуватися програми; `None`, поки його немає в системі.
+    async fn microphone(&self, address: &str) -> Option<String> {
+        let source = system::mic_source(address).await?;
+        (self.mic.is_none() || source == mic::SOURCE).then_some(source)
+    }
+
     // --- дзвінок ---
 
     async fn start_call(&mut self, address: &str) {
         self.call = Some(Call::new(unix_time()));
-        system::log_losses(true).await;
+        let stereo = self.mic.as_ref().is_some_and(|m| m.input.stereo);
+        if !stereo {
+            system::log_losses(true).await; // інакше втрати рахуємо самі
+        }
         let source = system::mic_source(address).await;
         let mut mic_before = None;
         if let Some(source) = &source {
@@ -455,7 +525,19 @@ impl Daemon {
         let defaults = system::defaults().await;
         let ours = system::Defaults { sink: system::speaker_sink(address).await, source };
         let battery = self.battery().await;
-        self.log(Event::CallStart { mic_before, battery, default_is_headset: defaults == ours });
+        if self.mic.is_some()
+            && self.cfg.mic_level > 0
+            && let Some(raw) = system::headset_mic(address).await
+        {
+            system::set_mic_level(&raw, self.cfg.mic_level).await;
+        }
+        self.log(Event::CallStart {
+            mic_before,
+            battery,
+            default_is_headset: defaults == ours,
+            stereo,
+            noise_suppression: self.mic.as_ref().map_or(0, |_| self.cfg.noise_suppression),
+        });
         eprintln!("дзвінок почався");
     }
 
@@ -533,6 +615,7 @@ impl Daemon {
         if self.device.is_none() {
             self.find_device().await;
         }
+        self.sync_mic().await;
         let Some(device) = self.device.clone() else { return };
         if device.connected && !self.sleeping {
             self.tick_connected(&device).await;
@@ -546,6 +629,11 @@ impl Daemon {
     }
 
     async fn tick_connected(&mut self, device: &Device) {
+        if self.adopt_mic
+            && let Some(source) = self.microphone(&device.address).await
+        {
+            self.adopt_mic = !system::set_default_source(&source).await;
+        }
         if self.cfg.make_default && self.route_until.is_some_and(|until| Instant::now() < until) {
             self.route(&device.address).await;
         }

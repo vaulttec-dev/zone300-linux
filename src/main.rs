@@ -1,5 +1,6 @@
 //! Навушники Logitech Zone 300 під Linux: налаштування, автопідключення й журнал якості дзвінків.
 
+mod bluetooth;
 mod bluez;
 mod centurion;
 mod config;
@@ -7,6 +8,7 @@ mod daemon;
 mod hci;
 mod headset;
 mod losses;
+mod mic;
 mod mictest;
 mod policy;
 mod report;
@@ -73,6 +75,9 @@ enum Command {
     Resume,
     /// Запустити службу (це робить systemd)
     Daemon,
+    /// Повернути системі звичайні налаштування, якщо службу вбито
+    #[command(hide = true)]
+    Cleanup,
 }
 
 fn minutes(text: &str) -> Result<f64, String> {
@@ -110,6 +115,10 @@ async fn run_async(command: Command) -> Result<(), String> {
         #[cfg(feature = "window")]
         Command::Window => unreachable!("вікно запускається окремо"),
         Command::Daemon => daemon::Daemon::run(cfg, store).await.map_err(|e| e.to_string())?,
+        Command::Cleanup => {
+            system::log_losses(false).await;
+            system::allow_call_mode(&store.dir).await;
+        }
         Command::Status => status(&cfg, &store).await,
         Command::Settings => {
             let values = open(&cfg).await?.read();

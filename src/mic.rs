@@ -1,0 +1,405 @@
+//! Власний мікрофон «Zone 300» у системі: голос навушників після шумоподавлення.
+//!
+//! Програми записують із нього, як зі звичайного мікрофона. Навушники вмикаємо, лише поки хтось слухає.
+
+mod clean;
+mod ring;
+mod voice;
+
+use std::collections::{HashSet, VecDeque};
+use std::io::{self, Read};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use pipewire as pw;
+use pw::properties::properties;
+use pw::spa;
+use pw::stream::StreamFlags;
+use tokio::sync::mpsc::UnboundedSender;
+
+pub use self::clean::LEVELS;
+use self::clean::{BLOCK, Cleaner, Upsampler};
+use self::ring::Ring;
+use self::voice::{Concealer, Decoder, Frames};
+use crate::losses::Loss;
+use crate::store::unix_time;
+use crate::system;
+
+/// Ім'я мікрофона в `PipeWire`.
+pub const SOURCE: &str = "zone300_mic";
+const RATE: u32 = 48_000;
+/// Гра може вмикати мікрофон на кожну фразу; не смикаємо через це навушники.
+const LINGER: Duration = Duration::from_secs(2);
+const RETRY: Duration = Duration::from_millis(400);
+
+/// Звідки брати голос.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Input {
+    pub address: String,
+    /// Голосовий канал напряму, якісний звук у навушниках лишається. Інакше — звичайний режим дзвінка.
+    pub stereo: bool,
+}
+
+/// Хто слухає мікрофон.
+#[derive(Default)]
+struct Demand {
+    /// Номер нашого мікрофона в `PipeWire`.
+    node: Option<u32>,
+    /// З'єднання мікрофона з програмами.
+    links: HashSet<u32>,
+    left: Option<Instant>,
+    quit: bool,
+}
+
+struct Shared {
+    demand: Mutex<Demand>,
+    changed: Condvar,
+    ring: Mutex<Ring>,
+    noise: AtomicU8,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Shared {
+    fn update(&self, change: impl FnOnce(&mut Demand)) {
+        change(&mut lock(&self.demand));
+        self.changed.notify_all();
+    }
+
+    fn quit(&self) {
+        self.update(|demand| demand.quit = true);
+    }
+
+    fn is_wanted(&self) -> bool {
+        lock(&self.demand).is_wanted()
+    }
+
+    /// Чекає, поки мікрофон комусь знадобиться. `false` — час завершуватися.
+    fn wait(&self) -> bool {
+        let idle = |demand: &mut Demand| !demand.quit && !demand.is_wanted();
+        let demand = self.changed.wait_while(lock(&self.demand), idle);
+        !demand.unwrap_or_else(PoisonError::into_inner).quit
+    }
+}
+
+impl Demand {
+    fn is_wanted(&self) -> bool {
+        !self.quit && (!self.links.is_empty() || self.left.is_some_and(|at| at.elapsed() < LINGER))
+    }
+
+    fn linked(&mut self, link: u32, from: Option<&str>) {
+        if self.node.is_some() && from.and_then(|id| id.parse().ok()) == self.node {
+            self.links.insert(link);
+        }
+    }
+
+    fn unlinked(&mut self, link: u32) {
+        if self.links.remove(&link) && self.links.is_empty() {
+            self.left = Some(Instant::now());
+        }
+    }
+}
+
+/// Працює, доки не знищено.
+pub struct Mic {
+    pub input: Input,
+    shared: Arc<Shared>,
+    quit: pw::channel::Sender<()>,
+    threads: Vec<JoinHandle<()>>,
+}
+
+impl Mic {
+    /// `losses` отримує кожен утрачений голосовий кадр; у звичайному режимі про них пише `PipeWire`.
+    pub fn start(input: Input, noise: u8, losses: UnboundedSender<Loss>) -> io::Result<Self> {
+        let shared = Arc::new(Shared {
+            demand: Mutex::default(),
+            changed: Condvar::new(),
+            ring: Mutex::default(),
+            noise: AtomicU8::new(noise),
+        });
+        let (quit, quit_signal) = pw::channel::channel();
+        let (for_node, for_worker) = (shared.clone(), shared.clone());
+        let node = move || {
+            if let Err(e) = publish(&for_node, quit_signal) {
+                eprintln!("мікрофон не з'явився в системі: {e}");
+            }
+            for_node.quit();
+        };
+        let source = input.clone();
+        let threads = vec![
+            thread::Builder::new().name("mic-node".into()).spawn(node)?,
+            thread::Builder::new().name("mic".into()).spawn(move || work(&for_worker, &source, &losses))?,
+        ];
+        Ok(Self { input, shared, quit, threads })
+    }
+
+    /// Можна міняти посеред розмови.
+    pub fn set_noise(&self, level: u8) {
+        self.shared.noise.store(level, Ordering::Relaxed);
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.threads.iter().all(|t| !t.is_finished())
+    }
+}
+
+impl Drop for Mic {
+    fn drop(&mut self) {
+        self.shared.quit();
+        let _ = self.quit.send(()); // потік міг уже завершитися сам
+        for thread in self.threads.drain(..) {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Тримає мікрофон у `PipeWire` і віддає йому готовий звук.
+fn publish(shared: &Arc<Shared>, quit: pw::channel::Receiver<()>) -> Result<(), pw::Error> {
+    pw::init();
+    let main_loop = pw::main_loop::MainLoopRc::new(None)?;
+    let context = pw::context::ContextRc::new(&main_loop, None)?;
+    let core = context.connect_rc(None)?;
+    let _quit = quit.attach(main_loop.loop_(), {
+        let main_loop = main_loop.clone();
+        move |()| main_loop.quit()
+    });
+    let _errors = core
+        .add_listener_local()
+        .error({
+            let main_loop = main_loop.clone();
+            move |id, _, _, message| {
+                if id == pw::core::PW_ID_CORE {
+                    eprintln!("PipeWire від'єднався: {message}");
+                    main_loop.quit();
+                }
+            }
+        })
+        .register();
+
+    let stream = pw::stream::StreamBox::new(
+        &core,
+        SOURCE,
+        properties! {
+            *pw::keys::MEDIA_CLASS => "Audio/Source",
+            *pw::keys::NODE_NAME => SOURCE,
+            *pw::keys::NODE_DESCRIPTION => "Zone 300, мікрофон",
+            *pw::keys::NODE_VIRTUAL => "true",
+            *pw::keys::NODE_LATENCY => "480/48000",
+            *pw::keys::DEVICE_ICON_NAME => "audio-headset",
+        },
+    )?;
+    let _listener = stream
+        .add_local_listener_with_user_data(shared.clone())
+        .state_changed(|stream, shared, _, _| shared.update(|demand| demand.node = Some(stream.node_id())))
+        .process(|stream, shared| {
+            let Some(mut buffer) = stream.dequeue_buffer() else { return };
+            let wanted = usize::try_from(buffer.requested()).unwrap_or(0);
+            let [data, ..] = buffer.datas_mut() else { return };
+            let Some(bytes) = data.data() else { return };
+            let frames = bytes.as_chunks_mut::<4>().0;
+            let count = if wanted == 0 { frames.len() } else { wanted.min(frames.len()) };
+            lock(&shared.ring).pull(count, |i, sample| frames[i] = sample.to_le_bytes());
+            let chunk = data.chunk_mut();
+            *chunk.offset_mut() = 0;
+            *chunk.stride_mut() = 4;
+            *chunk.size_mut() = u32::try_from(count * 4).unwrap_or(0);
+        })
+        .register()?;
+
+    // Сам мікрофон не дізнається, що його перестали слухати, тож стежимо за з'єднаннями.
+    let registry = core.get_registry()?;
+    let (added, removed) = (shared.clone(), shared.clone());
+    let _links = registry
+        .add_listener_local()
+        .global(move |object| {
+            if object.type_ == pw::types::ObjectType::Link {
+                let from = object.props.and_then(|p| p.get("link.output.node"));
+                added.update(|demand| demand.linked(object.id, from));
+            }
+        })
+        .global_remove(move |id| removed.update(|demand| demand.unlinked(id)))
+        .register();
+
+    let mut format = spa::param::audio::AudioInfoRaw::new();
+    format.set_format(spa::param::audio::AudioFormat::F32LE);
+    format.set_rate(RATE);
+    format.set_channels(1);
+    let object = spa::pod::Object {
+        type_: spa::utils::SpaTypes::ObjectParamFormat.as_raw(),
+        id: spa::param::ParamType::EnumFormat.as_raw(),
+        properties: format.into(),
+    };
+    let object = spa::pod::Value::Object(object);
+    let bytes = spa::pod::serialize::PodSerializer::serialize(io::Cursor::new(vec![]), &object);
+    let bytes = bytes.map_err(|_| pw::Error::CreationFailed)?.0.into_inner();
+    let mut params = [spa::pod::Pod::from_bytes(&bytes).ok_or(pw::Error::CreationFailed)?];
+    stream.connect(spa::utils::Direction::Output, None, StreamFlags::MAP_BUFFERS, &mut params)?;
+    main_loop.run();
+    Ok(())
+}
+
+/// Чи слухає мікрофон хтось, крім індикаторів гучності в налаштуваннях звуку.
+fn has_listener() -> bool {
+    let list = |kind| {
+        let output = Command::new("pactl").args(["-f", "json", "list", kind]).env("LC_ALL", "C").output();
+        output.ok().and_then(|o| serde_json::from_slice::<Vec<serde_json::Value>>(&o.stdout).ok())
+    };
+    let (Some(sources), Some(outputs)) = (list("sources"), list("source-outputs")) else {
+        return true; // краще зайвий раз увімкнути, ніж мовчати в дзвінку
+    };
+    let ours = sources.iter().find(|s| s["name"] == SOURCE).map(|s| &s["index"]);
+    let is_real = |o: &&serde_json::Value| o["properties"]["stream.monitor"] != "true";
+    outputs.iter().filter(is_real).any(|o| Some(&o["source"]) == ours)
+}
+
+/// Поки мікрофон комусь потрібен, забирає голос із навушників, чистить і складає в чергу.
+fn work(shared: &Shared, input: &Input, losses: &UnboundedSender<Loss>) {
+    let mut complained = false;
+    while shared.wait() {
+        if !has_listener() {
+            thread::sleep(Duration::from_secs(1));
+            continue;
+        }
+        match listen(shared, input, losses) {
+            Ok(()) => complained = false,
+            Err(e) => {
+                if !std::mem::replace(&mut complained, true) {
+                    eprintln!("мікрофон: {e}; пробую далі");
+                }
+                thread::sleep(RETRY);
+            }
+        }
+        lock(&shared.ring).clear();
+    }
+}
+
+fn listen(shared: &Shared, input: &Input, losses: &UnboundedSender<Loss>) -> Result<(), String> {
+    let mut cleaner = Cleaner::new()?;
+    let mut feed: Box<dyn Feed> = if input.stereo {
+        Box::new(StereoFeed::open(&input.address, losses.clone()).map_err(|e| e.to_string())?)
+    } else {
+        Box::new(CallFeed::open(&input.address).map_err(|e| e.to_string())?)
+    };
+    let mut block = [0.0; BLOCK];
+    while shared.is_wanted() {
+        feed.next(&mut block).map_err(|e| e.to_string())?;
+        cleaner.process(&mut block, shared.noise.load(Ordering::Relaxed));
+        lock(&shared.ring).push(&block);
+    }
+    Ok(())
+}
+
+/// Джерело голосу, 48 кГц.
+trait Feed {
+    fn next(&mut self, block: &mut [f32; BLOCK]) -> io::Result<()>;
+}
+
+struct CallFeed(Child);
+
+impl CallFeed {
+    fn open(address: &str) -> io::Result<Self> {
+        let sources = Command::new("pactl").args(["list", "sources", "short"]).output()?;
+        let sources = String::from_utf8_lossy(&sources.stdout);
+        let source = system::pick_node(&sources, "bluez_input", address);
+        let source = source.ok_or_else(|| io::Error::other("навушників немає серед мікрофонів"))?;
+        let mut command = Command::new("parec");
+        command
+            .args(["--raw", "--format=float32le", "--rate=48000", "--channels=1", "--latency-msec=20"])
+            .args(["--client-name=Zone 300", "--stream-name=Шумоподавлення"])
+            .arg(format!("--device={source}"));
+        Ok(Self(command.stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?))
+    }
+}
+
+impl Feed for CallFeed {
+    fn next(&mut self, block: &mut [f32; BLOCK]) -> io::Result<()> {
+        let mut bytes = [0; BLOCK * 4];
+        self.0.stdout.as_mut().ok_or(io::ErrorKind::BrokenPipe)?.read_exact(&mut bytes)?;
+        block.iter_mut().zip(bytes.as_chunks().0).for_each(|(to, from)| *to = f32::from_le_bytes(*from));
+        Ok(())
+    }
+}
+
+impl Drop for CallFeed {
+    fn drop(&mut self) {
+        let _ = self.0.kill(); // міг уже завершитися
+        let _ = self.0.wait();
+    }
+}
+
+struct StereoFeed {
+    channel: crate::bluetooth::Socket,
+    frames: Frames,
+    decoder: Decoder,
+    concealer: Concealer,
+    upsampler: Upsampler,
+    ready: VecDeque<f32>,
+    number: u16,
+    losses: UnboundedSender<Loss>,
+}
+
+impl StereoFeed {
+    fn open(address: &str, losses: UnboundedSender<Loss>) -> io::Result<Self> {
+        Ok(Self {
+            decoder: Decoder::new()?,
+            channel: voice::connect(address)?,
+            frames: Frames::default(),
+            concealer: Concealer::new(),
+            upsampler: Upsampler::new(),
+            ready: VecDeque::new(),
+            number: 0,
+            losses,
+        })
+    }
+}
+
+impl Feed for StereoFeed {
+    fn next(&mut self, block: &mut [f32; BLOCK]) -> io::Result<()> {
+        while self.ready.len() < BLOCK {
+            let mut packet = [0; 1024];
+            let size = self.channel.read(&mut packet)?;
+            if size == 0 {
+                return Err(io::Error::other("навушники закрили голосовий канал"));
+            }
+            self.frames.feed(&packet[..size], |frame| {
+                let sound = frame.and_then(|f| self.decoder.decode(f));
+                self.number = self.number.wrapping_add(1);
+                if sound.is_none() {
+                    let _ = self.losses.send((unix_time(), self.number, 1)); // служба вже могла закінчити
+                }
+                self.upsampler.feed(&self.concealer.next(sound), &mut self.ready);
+            });
+        }
+        block.iter_mut().zip(self.ready.drain(..BLOCK)).for_each(|(to, from)| *to = from);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wanted_while_linked() {
+        let mut demand = Demand { node: Some(68), ..Demand::default() };
+        demand.linked(1, Some("52"));
+        demand.linked(2, None);
+        assert!(!demand.is_wanted());
+        demand.linked(3, Some("68"));
+        demand.linked(4, Some("68"));
+        demand.unlinked(3);
+        assert!(demand.is_wanted() && demand.left.is_none());
+        demand.unlinked(4);
+        assert!(demand.is_wanted(), "коротка пауза не вимикає навушники");
+        demand.left = Instant::now().checked_sub(LINGER);
+        assert!(!demand.is_wanted());
+        demand.linked(5, Some("68"));
+        demand.quit = true;
+        assert!(!demand.is_wanted());
+    }
+}

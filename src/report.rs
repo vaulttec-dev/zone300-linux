@@ -22,6 +22,7 @@ struct Segment {
 #[derive(Debug)]
 struct Call {
     start: f64,
+    stereo: bool,
     segments: Vec<Segment>,
     end: Option<CallEnd>,
 }
@@ -33,8 +34,8 @@ fn calls(records: &[Record]) -> Vec<Call> {
     for record in records {
         match &record.event {
             Event::Mark { text } => label = Some(text.clone()).filter(|t| !t.is_empty()),
-            Event::CallStart { .. } => {
-                result.push(Call { start: record.t, segments: vec![], end: None });
+            Event::CallStart { stereo, .. } => {
+                result.push(Call { start: record.t, stereo: *stereo, segments: vec![], end: None });
                 open = true;
             }
             Event::CallSample { since, losses, .. } if open => {
@@ -126,12 +127,13 @@ fn render_call(out: &mut String, call: &Call, mic_level: u8) -> std::fmt::Result
     if let Some(end) = &call.end {
         writeln!(
             out,
-            "{start}  {:.1} хв  втрати {:.2}% ({})  мікрофон від {}%  сигнал від {}",
+            "{start}  {:.1} хв  втрати {:.2}% ({})  мікрофон від {}%  сигнал від {}{}",
             end.seconds / 60.0,
             end.loss_percent,
             quality(end.loss_percent),
             or_dash(end.mic_min),
             or_dash(end.rssi_min),
+            if call.stereo { "  якісний звук" } else { "" },
         )?;
         for hint in hints(end, mic_level) {
             writeln!(out, "    • {hint}")?;
@@ -237,7 +239,16 @@ mod tests {
     }
 
     fn start(t: f64) -> Record {
-        at(t, Event::CallStart { mic_before: Some(53), battery: None, default_is_headset: true })
+        at(
+            t,
+            Event::CallStart {
+                mic_before: Some(53),
+                battery: None,
+                default_is_headset: true,
+                stereo: false,
+                noise_suppression: 0,
+            },
+        )
     }
 
     #[test]

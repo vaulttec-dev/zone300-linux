@@ -58,6 +58,11 @@ pub enum Event {
         battery: Option<u8>,
         #[serde(default)]
         default_is_headset: bool,
+        /// Якісний звук разом із мікрофоном, без режиму дзвінка.
+        #[serde(default)]
+        stereo: bool,
+        #[serde(default)]
+        noise_suppression: u8,
     },
     CallSample {
         since: f64,
