@@ -255,6 +255,8 @@ class Daemon:
             return False
         self.is_connected = False
         reason, self.reason = self.reason or "unknown", None
+        if reason == "local" and system.link_stalled():
+            reason = "stalled"
         in_call = self.call is not None
         idle = None if in_call or not self.last_audio else round(time.time() - self.last_audio)
         self._end_call("disconnected")

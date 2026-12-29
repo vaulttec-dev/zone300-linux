@@ -64,6 +64,11 @@ class Policy(unittest.TestCase):
         p.disconnected("local", 0)
         self.assertFalse(p.is_due(1e9))
 
+    def test_stalled_link_is_not_deliberate(self):
+        p = ReconnectPolicy()
+        p.disconnected("stalled", 0)
+        self.assertTrue(p.is_due(30))
+
     def test_backoff_grows_to_limit(self):
         p, now, gaps = ReconnectPolicy(300), 0, []
         p.disconnected("remote", now)

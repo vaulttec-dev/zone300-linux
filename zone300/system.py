@@ -40,6 +40,11 @@ def links(adapter=0, limit=20):
     return parse_links(buf)
 
 
+def link_stalled():
+    """Чи ядро щойно саме закрило завислий канал. BlueZ показує це як від'єднання з комп'ютера."""
+    return bool(_run("journalctl", "-k", "-q", "-o", "cat", "--since=-15s", "--grep=stalled connection"))
+
+
 def rssi(address):
     m = re.search(r"value: (-?\d+)", _run("hcitool", "rssi", address) or "")
     return int(m[1]) if m else None
