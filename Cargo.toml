@@ -1,0 +1,36 @@
+[package]
+name = "zone300"
+version = "0.3.0"
+edition = "2024"
+rust-version = "1.93"
+description = "Навушники Logitech Zone 300 під Linux: налаштування, автопідключення й журнал якості дзвінків"
+repository = "https://github.com/vaulttec-dev/zone300-linux"
+publish = false
+
+[features]
+default = ["window"]
+window = ["dep:libcosmic"]
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "signal", "sync", "time"] }
+toml_edit = { version = "0.23", features = ["serde"] }
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+futures-util = "0.3"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+
+[dependencies.libcosmic]
+git = "https://github.com/pop-os/libcosmic.git"
+rev = "19129b617c6ba18f88aaab2e7d0ab883d2d9e01f"
+default-features = false
+features = ["tokio", "wayland", "winit"]
+optional = true
+
+[profile.release]
+strip = true
+
+[dev-dependencies]
+tempfile = "3"
