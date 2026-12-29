@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Zone 300
+Comment=Налаштування навушників Logitech Zone 300
+Exec=@BIN@ window
+Icon=audio-headset
+Categories=Settings;HardwareSettings;
+Keywords=навушники;headset;logitech;bluetooth;мікрофон;
+StartupNotify=true

@@ -1,6 +1,7 @@
 """Налаштування з ~/.config/zone300/config.toml; усе має робочі значення за замовчуванням."""
 
 import os
+import re
 import tomllib
 from dataclasses import dataclass, fields
 from pathlib import Path
@@ -49,3 +50,37 @@ def load(path=None):
     if cfg.sample_seconds < 3 or cfg.max_interval < 30 or cfg.keep_mb < 1:
         raise ValueError(f"{path}: sample_seconds ≥ 3, max_interval ≥ 30, keep_mb ≥ 1")
     return cfg
+
+
+def modified(path=None):
+    """Час зміни файла; None, якщо його немає."""
+    try:
+        return (path or config_path()).stat().st_mtime_ns
+    except FileNotFoundError:
+        return None
+
+
+def save(path=None, **values):
+    """Змінює лише названі параметри; коментарі й решта файла лишаються."""
+    path = path or config_path()
+    try:
+        text = path.read_text()
+    except FileNotFoundError:
+        text = ""
+    for key, value in values.items():
+        shown = str(value).lower() if isinstance(value, bool) else str(value)
+        if isinstance(value, str):
+            shown = '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+        line = re.compile(rf"^{re.escape(key)}[ \t]*=[^#\n]*?([ \t]*#.*)?$", re.MULTILINE)
+        if line.search(text):
+            text = line.sub(lambda m, new=f"{key} = {shown}": new + (m[1] or ""), text, count=1)
+        else:
+            text += ("\n" if text and not text.endswith("\n") else "") + f"{key} = {shown}\n"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    draft = path.with_suffix(".new")
+    try:
+        draft.write_text(text)
+        load(draft)  # зіпсований файл не має замінити робочий
+        draft.replace(path)
+    finally:
+        draft.unlink(missing_ok=True)

@@ -12,11 +12,10 @@ import gi
 gi.require_version("Gio", "2.0")
 from gi.repository import Gio, GLib
 
-from . import __version__, losses, system
+from . import __version__, bluez, config, losses, system
+from .bluez import BLUEZ, DEVICE
 from .policy import ReconnectPolicy
 
-BLUEZ = "org.bluez"
-DEVICE = "org.bluez.Device1"
 ADAPTER = "org.bluez.Adapter1"
 BATTERY = "org.bluez.Battery1"
 TRANSPORT = "org.bluez.MediaTransport1"
@@ -125,6 +124,7 @@ class Call:
 class Daemon:
     def __init__(self, cfg, store):
         self.cfg = cfg
+        self.config_changed = config.modified()
         self.store = store
         self.policy = ReconnectPolicy(cfg.max_interval)
         self.loop = GLib.MainLoop()
@@ -142,17 +142,6 @@ class Daemon:
 
     # --- D-Bus ---
 
-    def _objects(self):
-        try:
-            reply = self.bus.call_sync(
-                BLUEZ, "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects",
-                None, None, Gio.DBusCallFlags.NONE, 5000,
-            )
-        except GLib.Error as e:
-            log(f"BlueZ не відповідає: {e.message}")
-            return {}
-        return reply.unpack()[0]
-
     def _get(self, path, iface, prop):
         try:
             return self.bus.call_sync(
@@ -163,19 +152,16 @@ class Daemon:
             return None
 
     def _find_device(self):
-        for path, ifaces in self._objects().items():
-            dev = ifaces.get(DEVICE)
-            if not dev or not dev.get("Paired"):
-                continue
-            wanted = self.cfg.address.upper()
-            if wanted and dev["Address"].upper() != wanted:
-                continue
-            if not wanted and self.cfg.name_match not in dev.get("Name", ""):
-                continue
-            self.device, self.address = path, dev["Address"]
-            self.is_connected = bool(dev.get("Connected"))
-            return True
-        return False
+        try:
+            path, dev = bluez.pick(bluez.objects(self.bus), self.cfg)
+        except GLib.Error as e:
+            log(f"BlueZ не відповідає: {e.message}")
+            return False
+        if not path:
+            return False
+        self.device, self.address = path, dev["Address"]
+        self.is_connected = bool(dev.get("Connected"))
+        return True
 
     @property
     def adapter(self):
@@ -374,7 +360,30 @@ class Daemon:
 
     # --- цикл ---
 
+    def _reload_config(self):
+        """Підхоплює зміни з вікна налаштувань без перезапуску, щоб не обірвати запис дзвінка."""
+        changed = config.modified()
+        if changed == self.config_changed:
+            return
+        self.config_changed = changed
+        try:
+            fresh = config.load()
+        except ValueError as e:
+            log(f"{e}; лишаю попередні налаштування")
+            return
+        if (fresh.address, fresh.name_match) != (self.cfg.address, self.cfg.name_match) and not self.call:
+            self.device = None
+        started = fresh.autoconnect and not self.cfg.autoconnect
+        self.cfg = fresh
+        self.policy.max_interval = fresh.max_interval
+        if not fresh.autoconnect:
+            self.policy.connected()
+        elif started and self.device and not self.is_connected:
+            self.policy.started(time.monotonic())
+        log("налаштування оновлено")
+
     def _tick(self):
+        self._reload_config()
         if not self.device and not self._find_device():
             return True
         now = time.time()
