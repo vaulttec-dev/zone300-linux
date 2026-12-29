@@ -74,3 +74,7 @@ cargo clippy --all-targets
 cargo fmt --check
 shellcheck install.sh uninstall.sh
 ```
+
+## Ліцензія
+
+[MIT](LICENSE)

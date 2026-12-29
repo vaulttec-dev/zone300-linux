@@ -5,6 +5,7 @@ edition = "2024"
 rust-version = "1.93"
 description = "Навушники Logitech Zone 300 під Linux: налаштування, автопідключення й журнал якості дзвінків"
 repository = "https://github.com/vaulttec-dev/zone300-linux"
+license = "MIT"
 publish = false
 
 [features]
