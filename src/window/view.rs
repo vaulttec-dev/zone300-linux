@@ -2,12 +2,12 @@
 
 use cosmic::iced::{Alignment, Length};
 use cosmic::widget::settings::{self, item, section};
-use cosmic::widget::{self, button, column, dropdown, icon, row, slider, spin_button, text, vertical_slider};
+use cosmic::widget::{self, button, column, dropdown, icon, row, spin_button, text, vertical_slider};
 use cosmic::{Element, theme};
 
 use super::model::Link;
 use super::{App, ConfigValue, Message};
-use crate::headset::{BANDS, SIDETONE_MAX, SLEEP_CHOICES, Setting, Value};
+use crate::headset::{BANDS, SLEEP_CHOICES, Setting, Value};
 use crate::mic;
 use crate::mictest::{self, Step};
 use crate::report;
@@ -128,19 +128,6 @@ fn headset(app: &App) -> Element<'_, Message> {
         let menu =
             dropdown(labels, selected, move |i| Message::Changed(Setting::Sleep, Value::Number(choices[i])));
         list = list.add(item::builder(Setting::Sleep.title()).control(menu));
-    }
-    if let Some(Value::Number(level)) = app.model.get(Setting::Sidetone) {
-        let control = row::with_children(vec![
-            slider(0..=SIDETONE_MAX, level, |v| Message::Changed(Setting::Sidetone, Value::Number(v)))
-                .width(Length::Fixed(180.0))
-                .into(),
-            text(level.to_string()).width(Length::Fixed(24.0)).into(),
-        ])
-        .spacing(theme::spacing().space_xs)
-        .align_y(Alignment::Center);
-        let builder = item::builder(Setting::Sidetone.title())
-            .description("Щоб у розмові не говорити заголосно. Інші цього не чують");
-        list = list.add(builder.control(control));
     }
     for (setting, description) in [
         (Setting::Voice, "«Підключено», «Мікрофон вимкнено» тощо"),
