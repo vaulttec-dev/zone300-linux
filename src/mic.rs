@@ -8,6 +8,7 @@ mod voice;
 
 use std::collections::{HashSet, VecDeque};
 use std::io::{self, Read};
+use std::os::fd::AsRawFd;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -67,6 +68,7 @@ struct Demand {
 struct Shared {
     demand: Mutex<Demand>,
     changed: Condvar,
+    input: Mutex<Input>,
     ring: Mutex<Ring>,
     noise: AtomicU8,
 }
@@ -121,7 +123,6 @@ impl Demand {
 
 /// Працює, доки не знищено.
 pub struct Mic {
-    pub input: Input,
     shared: Arc<Shared>,
     quit: pw::channel::Sender<()>,
     threads: Vec<JoinHandle<()>>,
@@ -133,6 +134,7 @@ impl Mic {
         let shared = Arc::new(Shared {
             demand: Mutex::default(),
             changed: Condvar::new(),
+            input: Mutex::new(input),
             ring: Mutex::default(),
             noise: AtomicU8::new(noise),
         });
@@ -144,12 +146,11 @@ impl Mic {
             }
             for_node.quit();
         };
-        let source = input.clone();
         let threads = vec![
             thread::Builder::new().name("mic-node".into()).spawn(node)?,
-            thread::Builder::new().name("mic".into()).spawn(move || work(&for_worker, &source, &losses))?,
+            thread::Builder::new().name("mic".into()).spawn(move || work(&for_worker, &losses))?,
         ];
-        Ok(Self { input, shared, quit, threads })
+        Ok(Self { shared, quit, threads })
     }
 
     /// Можна міняти посеред розмови.
@@ -157,10 +158,23 @@ impl Mic {
         self.shared.noise.store(level, Ordering::Relaxed);
     }
 
+    pub fn input(&self) -> Input {
+        lock(&self.shared.input).clone()
+    }
+
+    pub fn is_stereo(&self) -> bool {
+        lock(&self.shared.input).stereo
+    }
+
+    /// Міняє режим посеред розмови. Мікрофон лишається в системі, тож програми його не гублять.
+    pub fn set_input(&self, input: Input) {
+        *lock(&self.shared.input) = input;
+    }
+
     /// Чи слухає якісний режим справжня програма, а не наша перевірка мікрофона.
     pub fn is_in_stereo_use(&self) -> bool {
         let demand = lock(&self.shared.demand);
-        self.input.stereo && !demand.links.is_empty() && demand.linger == STEREO_LINGER
+        self.is_stereo() && !demand.links.is_empty() && demand.linger == STEREO_LINGER
     }
 
     /// Скільки разів від попереднього виклику комп'ютер не встиг підготувати звук.
@@ -291,10 +305,11 @@ fn listener(stereo: bool) -> Option<Duration> {
 }
 
 /// Поки мікрофон комусь потрібен, забирає голос із навушників, чистить і складає в чергу.
-fn work(shared: &Shared, input: &Input, losses: &UnboundedSender<Loss>) {
+fn work(shared: &Shared, losses: &UnboundedSender<Loss>) {
     let mut complained = false;
     let mut misses = 0;
     while shared.wait() {
+        let input = lock(&shared.input).clone();
         let Some(linger) = listener(input.stereo) else {
             // Щойно під'єднаної програми може ще не бути в списку, а індикатор висить довго.
             misses += 1;
@@ -303,7 +318,7 @@ fn work(shared: &Shared, input: &Input, losses: &UnboundedSender<Loss>) {
         };
         misses = 0;
         shared.update(|demand| demand.linger = linger);
-        match listen(shared, input, losses) {
+        match listen(shared, &input, losses) {
             Ok(()) => complained = false,
             Err(e) => {
                 if !std::mem::replace(&mut complained, true) {
@@ -326,7 +341,7 @@ fn listen(shared: &Shared, input: &Input, losses: &UnboundedSender<Loss>) -> Res
     let mut block = [0.0; BLOCK];
     let mut checked = Instant::now();
     let mut check: Option<JoinHandle<Option<Duration>>> = None;
-    while shared.is_wanted() {
+    while shared.is_wanted() && *lock(&shared.input) == *input {
         feed.next(&mut block).map_err(|e| e.to_string())?;
         cleaner.process(&mut block, shared.noise.load(Ordering::Relaxed))?;
         lock(&shared.ring).push(&block);
@@ -371,7 +386,13 @@ impl CallFeed {
 impl Feed for CallFeed {
     fn next(&mut self, block: &mut [f32; BLOCK]) -> io::Result<()> {
         let mut bytes = [0; BLOCK * 4];
-        self.0.stdout.as_mut().ok_or(io::ErrorKind::BrokenPipe)?.read_exact(&mut bytes)?;
+        let output = self.0.stdout.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
+        let mut ready = libc::pollfd { fd: output.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        // SAFETY: один pollfd, який живе до кінця виклику.
+        if unsafe { libc::poll(&raw mut ready, 1, 3000) } == 0 {
+            return Err(io::Error::other("навушники не віддають голос"));
+        }
+        output.read_exact(&mut bytes)?;
         block.iter_mut().zip(bytes.as_chunks().0).for_each(|(to, from)| *to = f32::from_le_bytes(*from));
         Ok(())
     }

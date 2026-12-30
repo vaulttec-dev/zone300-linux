@@ -39,9 +39,7 @@ const MIC_REPAIRS: u32 = 3;
 /// За більших утрат домальований голос уже чутно рветься.
 const BAD_STEREO_PERCENT: f64 = 8.0;
 /// За скільки останніх секунд рахувати ці втрати.
-const STEREO_WINDOW_S: f64 = 6.0;
-/// Скільки після поганого дзвінка не повертатися до якісного звуку з мікрофоном.
-const STEREO_PAUSE: Duration = Duration::from_mins(10);
+const STEREO_WINDOW_S: f64 = 3.0;
 
 /// Те, що повертається в головний цикл із фонових задач.
 enum Wake {
@@ -202,7 +200,6 @@ pub struct Daemon {
     adopt_mic: bool,
     mic_misses: u32,
     mic_repairs: u32,
-    stereo_paused_until: Option<Instant>,
 }
 
 impl Daemon {
@@ -231,7 +228,6 @@ impl Daemon {
             adopt_mic: false,
             mic_misses: 0,
             mic_repairs: 0,
-            stereo_paused_until: None,
         };
 
         let rule = |interface: &'static str, member: &'static str| {
@@ -494,13 +490,12 @@ impl Daemon {
 
     /// Приводить власний мікрофон у відповідність до налаштувань і з'єднання.
     async fn sync_mic(&mut self) {
-        let paused = self.stereo_paused_until.is_some_and(|until| Instant::now() < until);
-        let (noise, stereo) = (self.cfg.noise_suppression, self.cfg.music_with_mic && !paused);
+        let (noise, stereo) = (self.cfg.noise_suppression, self.cfg.music_with_mic);
         let device = self.device.as_ref().filter(|d| d.connected && !self.sleeping && self.cfg.own_mic());
         let input = device.map(|d| Input { address: d.address.clone(), stereo });
         match (&self.mic, &input) {
             (None, None) => return,
-            (Some(mic), Some(input)) if mic.input == *input && mic.is_running() => {
+            (Some(mic), Some(input)) if mic.input() == *input && mic.is_running() => {
                 return mic.set_noise(noise);
             }
             _ => {}
@@ -510,33 +505,45 @@ impl Daemon {
         {
             return; // спробуємо за кілька секунд
         }
-        if self.is_connected() {
-            let current = system::defaults().await.source.unwrap_or_default();
-            self.adopt_mic |= current == mic::SOURCE || current.starts_with("bluez_input");
+        let device = |input: &Input| input.address.clone();
+        let running = self.mic.as_ref().filter(|m| m.is_running()).map(|m| device(&m.input()));
+        let keep = running.is_some() && running == input.as_ref().map(device);
+        if !keep {
+            if self.is_connected() {
+                let current = system::defaults().await.source.unwrap_or_default();
+                self.adopt_mic |= current == mic::SOURCE || current.starts_with("bluez_input");
+            }
+            self.stop_mic().await;
         }
-        self.stop_mic().await;
         match &input {
             Some(Input { address, stereo: true }) => system::forbid_call_mode(&self.store.dir, address).await,
             _ => system::allow_call_mode(&self.store.dir).await,
         }
-        self.mic = input.and_then(|input| match Mic::start(input, noise, self.mic_losses.clone()) {
-            Ok(mic) => Some(mic),
-            Err(e) => {
-                eprintln!("не вдалося ввімкнути власний мікрофон: {e}");
-                None
-            }
-        });
+        let Some(input) = input else { return };
+        if let Some(mic) = &self.mic {
+            mic.set_input(input);
+            return mic.set_noise(noise);
+        }
+        match Mic::start(input, noise, self.mic_losses.clone()) {
+            Ok(mic) => self.mic = Some(mic),
+            Err(e) => eprintln!("не вдалося ввімкнути власний мікрофон: {e}"),
+        }
     }
 
-    /// Якісний звук не вартий розмови, яку неможливо слухати.
-    fn check_stereo(&mut self, now: f64) {
+    /// Якісний звук не вартий розмови, яку неможливо слухати. Вимикаємо його зовсім: інакше кожна
+    /// наступна розмова починалася б із рваного голосу.
+    async fn check_stereo(&mut self, now: f64) {
         let in_use = self.mic.as_ref().is_some_and(Mic::is_in_stereo_use);
         if let Some(loss_percent) = self.call.as_ref().filter(|_| in_use).and_then(|c| c.recent_loss(now))
             && loss_percent > BAD_STEREO_PERCENT
         {
-            eprintln!("губиться {loss_percent}% голосу, переходжу у звичайний режим дзвінка");
-            self.stereo_paused_until = Some(Instant::now() + STEREO_PAUSE);
-            self.log(Event::StereoPaused { loss_percent });
+            eprintln!("губиться {loss_percent}% голосу, вимикаю якісний звук разом із мікрофоном");
+            self.log(Event::StereoOff { loss_percent });
+            self.cfg.music_with_mic = false;
+            if let Err(e) = config::save(&self.cfg_path, "music_with_mic", false) {
+                eprintln!("не вдалося зберегти налаштування: {e}");
+            }
+            self.sync_mic().await;
         }
     }
 
@@ -589,7 +596,7 @@ impl Daemon {
 
     async fn start_call(&mut self, address: &str) {
         self.call = Some(Call::new(unix_time()));
-        let stereo = self.mic.as_ref().is_some_and(|m| m.input.stereo);
+        let stereo = self.mic.as_ref().is_some_and(|m| m.is_stereo());
         if !stereo {
             system::log_losses(true).await; // інакше втрати рахуємо самі
         }
@@ -680,9 +687,6 @@ impl Daemon {
         };
         let old = std::mem::replace(&mut self.cfg, fresh);
         self.policy.max_interval = Duration::from_secs(self.cfg.max_interval.into());
-        if old.music_with_mic != self.cfg.music_with_mic {
-            self.stereo_paused_until = None;
-        }
         if !self.cfg.autoconnect {
             self.policy.stop();
         } else if !old.autoconnect && !self.is_connected() {
@@ -719,7 +723,7 @@ impl Daemon {
         {
             self.adopt_mic = !system::set_default_source(&source).await;
         }
-        if self.mic.as_ref().is_some_and(|m| m.input.stereo) {
+        if self.mic.as_ref().is_some_and(|m| m.is_stereo()) {
             if system::mic_is_healthy(&device.address).await {
                 // міг перезапуститися WirePlumber або миттєво перепідключитися навушники
                 system::forbid_call_mode(&self.store.dir, &device.address).await;
@@ -733,10 +737,7 @@ impl Daemon {
             .is_ok_and(|links| links.iter().any(|l| l.address == device.address && l.is_voice()));
         let now = unix_time();
         self.check_mic(device).await;
-        self.check_stereo(now);
-        if voice && let Some(until) = self.stereo_paused_until.as_mut().filter(|t| **t > Instant::now()) {
-            *until = Instant::now() + STEREO_PAUSE;
-        }
+        self.check_stereo(now).await;
         match &self.call {
             None if voice => self.start_call(&device.address).await,
             Some(_) if !voice => self.end_call("ended").await,
@@ -769,8 +770,8 @@ mod tests {
         for i in 0..100 {
             call.feed(&Line::Lost((103.0 + f64::from(i) * 0.01, 1, 1)));
         }
-        assert_eq!(call.recent_loss(105.0), None, "ще замало даних");
-        assert_eq!(call.recent_loss(108.0), Some(12.5));
+        assert_eq!(call.recent_loss(103.5), None, "ще замало даних");
+        assert_eq!(call.recent_loss(105.0), Some(25.0));
         assert_eq!(call.recent_loss(115.0), Some(0.0));
     }
 

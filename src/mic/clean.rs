@@ -3,12 +3,16 @@
 use std::collections::VecDeque;
 
 use df::tract::{DfParams, DfTract, RuntimeParams};
-use ndarray::{Array2, ArrayView2};
+use ndarray::{Array2, ArrayView1, Axis};
 
 pub const BLOCK: usize = 480; // 10 мс на 48 кГц
 
 /// Наскільки дозволено приглушувати шум, дБ. Менше — природніше, більше — тихіше тло.
 const LIMITS: [f32; 3] = [12.0, 24.0, 100.0];
+/// Тихіше за -70 дБ модель не обробляє: віддає нулі й притримує останні 30 мс, тобто з'їдає кінці слів.
+/// Тому підсилюємо голос на вході й додаємо нечутний тон на 24 кГц, щоб вона не зупинялася ніколи.
+const GAIN: f32 = 16.0;
+const KEEP_ALIVE: f32 = 5e-4;
 /// Стільки рівнів, разом із вимкненим.
 pub const LEVELS: u8 = LIMITS.len() as u8 + 1;
 
@@ -39,10 +43,12 @@ impl Cleaner {
             self.level = level;
             model.set_atten_lim(*limit);
         }
-        if let Ok(input) = ArrayView2::from_shape((1, BLOCK), block.as_slice()) {
-            model.process(input, self.out.view_mut()).map_err(failed)?;
-            block.iter_mut().zip(&self.out).for_each(|(to, from)| *to = *from);
+        for [even, odd] in block.as_chunks_mut().0 {
+            (*even, *odd) = (*even * GAIN + KEEP_ALIVE, *odd * GAIN - KEEP_ALIVE);
         }
+        let input = ArrayView1::from(block.as_slice()).insert_axis(Axis(0));
+        model.process(input, self.out.view_mut()).map_err(failed)?;
+        block.iter_mut().zip(&self.out).for_each(|(to, from)| *to = *from / GAIN);
         Ok(())
     }
 }
@@ -103,6 +109,27 @@ mod tests {
         let shifted = |i: usize| ((i as f32 - delay) / 48_000.0 * 1000.0 * std::f32::consts::TAU).sin();
         let error: Vec<f32> = (200..4800).map(|i| out[i] - shifted(i)).collect();
         assert!(rms(&error) < 0.01, "{}", rms(&error));
+    }
+
+    /// Тихий кінець слова має лишитися, а не обірватися нулями.
+    #[test]
+    fn quiet_tail_is_not_cut() {
+        let mut cleaner = Cleaner::default();
+        let mut phase = 0.0f32;
+        let mut run = |amplitude: f32, blocks: usize| -> Vec<f32> {
+            let mut block = || {
+                let mut block = std::array::from_fn(|_| {
+                    phase = (phase + 0.03) % std::f32::consts::TAU;
+                    (phase.sin() + (phase * 2.0).sin() * 0.5) * amplitude
+                });
+                cleaner.process(&mut block, 1).unwrap();
+                block
+            };
+            (0..blocks).flat_map(|_| block()).collect()
+        };
+        run(0.1, 50);
+        let tail = run(2e-4, 20); // близько -76 дБ
+        assert!(rms(&tail[BLOCK * 5..]) > 2e-4 * 0.79 * 0.2, "{}", rms(&tail[BLOCK * 5..]));
     }
 
     #[test]

@@ -82,6 +82,13 @@ fn microphone(app: &App) -> Element<'_, Message> {
     let noise = dropdown(&NOISE_LEVELS[..], Some(app.cfg.noise_suppression.into()), |i| {
         Message::SetConfig("noise_suppression", ConfigValue::Number(i as u8)) // рівнів лише кілька
     });
+    let stereo = match app.journal.stereo_off {
+        Some((t, loss)) if !app.cfg.music_with_mic => format!(
+            "Вимкнено {}: губилося {loss:.0}% голосу. Можна ввімкнути й спробувати ще",
+            report::clock(t, "%d.%m о %H:%M")
+        ),
+        _ => "Для ігор. Якщо голос рветься, програма сама вимкне цей режим".into(),
+    };
     section()
         .title("Мікрофон")
         .add(item::builder("Перевірка").description(description).control(start))
@@ -92,7 +99,7 @@ fn microphone(app: &App) -> Element<'_, Message> {
         )
         .add(
             item::builder("Якісний звук разом із мікрофоном")
-                .description("Для ігор. Якщо голос рветься, програма сама вмикає звичайний режим")
+                .description(stereo)
                 .toggler(app.cfg.music_with_mic, |on| {
                     Message::SetConfig("music_with_mic", ConfigValue::Flag(on))
                 }),
@@ -196,10 +203,10 @@ fn computer(app: &App) -> Element<'_, Message> {
 
 fn calls(app: &App) -> Element<'_, Message> {
     let list = section().title("Останні дзвінки");
-    if app.calls.is_empty() {
+    if app.journal.calls.is_empty() {
         return list.add(text("Записів ще немає")).into();
     }
-    let rows = app.calls.iter().map(|(t, end)| {
+    let rows = app.journal.calls.iter().map(|(t, end)| {
         let minutes = (end.seconds / 60.0).round().max(1.0);
         let title = format!("{}, {minutes} хв", report::clock(*t, "%d.%m %H:%M"));
         let lost = format!("втрачено {}% голосу", end.loss_percent).replace('.', ",");

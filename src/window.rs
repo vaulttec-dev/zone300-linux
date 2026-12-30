@@ -18,7 +18,7 @@ use self::model::{Link, Model};
 use crate::config::{self, Config};
 use crate::headset::{self, Headset, Setting, Value, Values};
 use crate::mictest::{self, Loudness, Step};
-use crate::store::{CallEnd, Store};
+use crate::store::{CallEnd, Event, Record, Store};
 use crate::{bluez, report, system};
 
 const POLL: Duration = Duration::from_secs(3);
@@ -26,11 +26,29 @@ const POLL: Duration = Duration::from_secs(3);
 const SETTLE: Duration = Duration::from_millis(600);
 const SHOWN_CALLS: usize = 3;
 
+/// Те з журналу служби, що видно у вікні.
+#[derive(Clone, Debug, Default)]
+pub struct Journal {
+    calls: Vec<(f64, CallEnd)>,
+    /// Коли служба востаннє вимкнула якісний звук із мікрофоном і скільки відсотків голосу губилося.
+    stereo_off: Option<(f64, f64)>,
+}
+
+impl Journal {
+    fn of(records: &[Record]) -> Self {
+        let stereo_off = records.iter().rev().find_map(|r| match r.event {
+            Event::StereoOff { loss_percent } => Some((r.t, loss_percent)),
+            _ => None,
+        });
+        Self { calls: report::recent(records, SHOWN_CALLS), stereo_off }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Message {
     Poll,
     Polled { address: Option<String>, link: Link },
-    CallsLoaded(Vec<(f64, CallEnd)>),
+    CallsLoaded(Journal),
     ServiceChecked(bool),
     Refresh,
     Read(Result<Values, String>),
@@ -57,7 +75,7 @@ pub struct App {
     error: Option<String>,
     test: Option<Step>,
     loudness: Option<Loudness>,
-    calls: Vec<(f64, CallEnd)>,
+    journal: Journal,
 }
 
 pub fn run() -> cosmic::iced::Result {
@@ -84,8 +102,15 @@ impl Application for App {
             Ok(cfg) => (cfg, None),
             Err(e) => (Config::default(), Some(e)),
         };
-        let mut app =
-            Self { core, cfg, model: Model::default(), error, test: None, loudness: None, calls: vec![] };
+        let mut app = Self {
+            core,
+            cfg,
+            model: Model::default(),
+            error,
+            test: None,
+            loudness: None,
+            journal: Journal::default(),
+        };
         app.set_header_title("Zone 300".into());
         let title = match app.core.main_window_id() {
             Some(id) => app.set_window_title("Zone 300".into(), id),
@@ -108,6 +133,8 @@ impl Application for App {
             Message::Polled { address, link } => {
                 if self.test.is_none() && self.model.is_idle() {
                     restart_if_updated();
+                    // Службі теж можна змінювати налаштування.
+                    self.cfg = Config::load(&config::path()).unwrap_or(self.cfg.clone());
                 }
                 let before = self.model.link;
                 self.model.polled(address, link);
@@ -115,7 +142,7 @@ impl Application for App {
                 let calls = if ended { self.load_calls() } else { Task::none() };
                 return Task::batch([calls, self.exchange()]);
             }
-            Message::CallsLoaded(calls) => self.calls = calls,
+            Message::CallsLoaded(journal) => self.journal = journal,
             Message::ServiceChecked(true) => {}
             Message::CloseError => self.error = None,
             Message::ServiceChecked(false) => {
@@ -223,7 +250,7 @@ impl App {
         cosmic::task::future(async move {
             let load = move || {
                 let store = Store::new(config::state_dir(), limit);
-                store.map(|s| report::recent(&s.read(), SHOWN_CALLS)).unwrap_or_default()
+                store.map(|s| Journal::of(&s.read())).unwrap_or_default()
             };
             Message::CallsLoaded(tokio::task::spawn_blocking(load).await.unwrap_or_default())
         })
@@ -301,7 +328,7 @@ mod tests {
             error: None,
             test: None,
             loudness: None,
-            calls: vec![],
+            journal: Journal::default(),
         };
         let failed = || Message::Written { done: vec![], error: Some("не вийшло".into()) };
         let _ = app.update(failed());
