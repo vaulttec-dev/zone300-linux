@@ -68,6 +68,11 @@ impl Model {
         self.generation
     }
 
+    /// Нічого не записуємо й не чекаємо на запис.
+    pub fn is_idle(&self) -> bool {
+        !self.busy && self.drafts.is_empty()
+    }
+
     pub fn settled(&mut self, generation: u64) {
         self.settled |= generation == self.generation;
     }

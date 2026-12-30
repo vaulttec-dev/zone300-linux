@@ -1,7 +1,8 @@
 //! Перевірка мікрофона: записати кілька секунд і відразу відтворити в навушниках.
 //!
-//! Запис живе лише в пам'яті цієї програми. Мікрофон лишається відкритим до кінця відтворення:
-//! інакше навушники посеред нього перемкнулися б із режиму дзвінка в режим музики.
+//! Запис живе лише в пам'яті цієї програми. У звичайному режимі мікрофон лишається відкритим до кінця
+//! відтворення: інакше навушники посеред нього перемкнулися б із режиму дзвінка в режим музики.
+//! У режимі якісного звуку перемикатися нема куди, тож мікрофон закриваємо і граємо запис як музику.
 
 use std::fs::File;
 use std::process::Stdio;
@@ -143,19 +144,29 @@ pub async fn run_on(address: &str, cfg: &Config, progress: impl Fn(Step)) -> Res
     let silence =
         cfg.music_with_mic.then(|| File::open("/dev/zero")).transpose().map_err(|e| e.to_string())?;
     let silence = silence.map(|zero| sound("pacat", &sink).arg("--playback").stdin(zero).spawn());
-    let loudness = run(&source, &sink, progress).await?;
+    let loudness = run(&source, &sink, cfg.music_with_mic.then_some(address), progress).await?;
     drop(silence);
-    // Навушники виходять із режиму дзвінка не відразу; до того часу це виглядало б як справжній дзвінок.
+    call_ended(address).await; // до того часу це виглядало б як справжній дзвінок
+    Ok(loudness)
+}
+
+/// Навушники закривають голосовий канал не відразу.
+async fn call_ended(address: &str) {
     for _ in 0..80 {
         if !headset::in_call(address) {
             break;
         }
         sleep(Duration::from_millis(100)).await;
     }
-    Ok(loudness)
 }
 
-async fn run(source: &str, sink: &str, progress: impl Fn(Step)) -> Result<Loudness, String> {
+/// `release` — адреса навушників, які мають закрити мікрофон перед відтворенням.
+async fn run(
+    source: &str,
+    sink: &str,
+    release: Option<&str>,
+    progress: impl Fn(Step),
+) -> Result<Loudness, String> {
     let mut recorder = sound("parec", source)
         .stdout(Stdio::piped())
         .spawn()
@@ -165,6 +176,13 @@ async fn run(source: &str, sink: &str, progress: impl Fn(Step)) -> Result<Loudne
     let samples: Vec<i16> = voice.as_chunks().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
     let voice = audible(&samples);
     progress(Step::Playing);
+    if let Some(address) = release {
+        drop((mic, recorder));
+        call_ended(address).await;
+        sleep(Duration::from_millis(500)).await; // навушники ще повертаються до музики
+        play(sink, &voice).await?;
+        return Ok(Loudness::of(&samples));
+    }
     let mut unused = [0; 4096];
     tokio::select! {
         result = async { sleep(Duration::from_millis(300)).await; play(sink, &voice).await } => result?,
@@ -227,7 +245,8 @@ mod tests {
             while input.write_all(&bytes).await.is_ok() {}
         });
         let steps = std::sync::Mutex::new(vec![]);
-        let result = run(&format!("{SINK}.monitor"), SINK, |step| steps.lock().unwrap().push(step)).await;
+        let result =
+            run(&format!("{SINK}.monitor"), SINK, None, |step| steps.lock().unwrap().push(step)).await;
         pactl(&["unload-module", &module]).await;
         assert_eq!(result, Ok(Loudness::Good));
         let expected: Vec<_> = (1..=SECONDS).rev().map(Step::Recording).chain([Step::Playing]).collect();

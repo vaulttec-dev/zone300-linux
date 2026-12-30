@@ -3,6 +3,7 @@
 mod model;
 mod view;
 
+use std::os::unix::process::CommandExt;
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -105,6 +106,9 @@ impl Application for App {
             // Під час перевірки мікрофона навушники самі в режимі дзвінка.
             Message::Polled { link: Link::Call, .. } if self.test.is_some() => {}
             Message::Polled { address, link } => {
+                if self.test.is_none() && self.model.is_idle() {
+                    restart_if_updated();
+                }
                 let before = self.model.link;
                 self.model.polled(address, link);
                 let ended = before == Link::Call && link != Link::Call;
@@ -165,6 +169,16 @@ impl Application for App {
 
     fn view(&self) -> Element<'_, Message> {
         view::page(self)
+    }
+}
+
+/// Після оновлення програми відкрите вікно працювало б зі старим кодом, тому відкриваємо його заново.
+fn restart_if_updated() {
+    let Ok(program) = std::fs::read_link("/proc/self/exe") else { return };
+    // Так ядро позначає файл, який замінили на новий.
+    if let Some(program) = program.to_str().and_then(|p| p.strip_suffix(" (deleted)")) {
+        let error = std::process::Command::new(program).arg("window").exec();
+        eprintln!("вікно не відкрилося заново: {error}");
     }
 }
 

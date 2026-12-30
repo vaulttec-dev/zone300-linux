@@ -36,6 +36,8 @@ const LINGER: Duration = Duration::from_secs(2);
 /// Якісному звуку голосовий канал не заважає, а гра може вмикати мікрофон на кожну фразу:
 /// що довше чекаємо, то рідше губиться її початок.
 const STEREO_LINGER: Duration = Duration::from_secs(30);
+/// Після власної перевірки мікрофона навушники мають якнайшвидше стати звичайними й відтворити запис.
+const TEST_LINGER: Duration = Duration::from_millis(100);
 /// Як часто перевіряти, чи не лишився самий індикатор гучності.
 const RECHECK: Duration = Duration::from_secs(5);
 /// Так називаються наші власні з'єднання з `PipeWire`.
@@ -280,9 +282,12 @@ fn listener(stereo: bool) -> Option<Duration> {
     let is_real = |o: &&serde_json::Value| o["properties"]["stream.monitor"] != "true";
     let mut real = outputs.iter().filter(is_real).filter(|o| Some(&o["source"]) == ours).peekable();
     real.peek()?;
-    // Після власної перевірки мікрофона чекати нема на що.
     let is_test = real.all(|o| o["properties"]["application.name"] == CLIENT);
-    Some(if stereo && !is_test { STEREO_LINGER } else { LINGER })
+    Some(match (stereo, is_test) {
+        (true, true) => TEST_LINGER,
+        (true, false) => STEREO_LINGER,
+        (false, _) => LINGER,
+    })
 }
 
 /// Поки мікрофон комусь потрібен, забирає голос із навушників, чистить і складає в чергу.
