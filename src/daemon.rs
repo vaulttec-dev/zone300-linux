@@ -466,7 +466,7 @@ impl Daemon {
     /// Приводить власний мікрофон у відповідність до налаштувань і з'єднання.
     async fn sync_mic(&mut self) {
         let (noise, stereo) = (self.cfg.noise_suppression, self.cfg.music_with_mic);
-        let device = self.device.as_ref().filter(|d| d.connected && !self.sleeping && (stereo || noise > 0));
+        let device = self.device.as_ref().filter(|d| d.connected && !self.sleeping && self.cfg.own_mic());
         let input = device.map(|d| Input { address: d.address.clone(), stereo });
         match (&self.mic, &input) {
             (None, None) => return,
@@ -548,7 +548,10 @@ impl Daemon {
         };
         let rssi = system::rssi(&device.address).await;
         let scanning = bluez::get(&self.bus, device.adapter(), ADAPTER, "Discovering").await.unwrap_or(false);
+        let underruns = self.mic.as_ref().map_or(0, Mic::take_underruns);
         let Some(call) = &mut self.call else { return };
+        call.window.underruns += underruns;
+        call.all.underruns += underruns;
         call.mic_min = lower(call.mic_min, mic);
         call.rssi_min = lower(call.rssi_min, rssi);
         call.scanning |= scanning;
@@ -633,6 +636,9 @@ impl Daemon {
             && let Some(source) = self.microphone(&device.address).await
         {
             self.adopt_mic = !system::set_default_source(&source).await;
+        }
+        if self.mic.as_ref().is_some_and(|m| m.input.stereo) {
+            system::move_listeners(&device.address).await;
         }
         if self.cfg.make_default && self.route_until.is_some_and(|until| Instant::now() < until) {
             self.route(&device.address).await;

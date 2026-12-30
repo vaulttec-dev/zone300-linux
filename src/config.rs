@@ -71,6 +71,11 @@ pub fn headset_backup() -> PathBuf {
 }
 
 impl Config {
+    /// Чи потрібен у системі власний мікрофон.
+    pub fn own_mic(&self) -> bool {
+        self.music_with_mic || self.noise_suppression > 0
+    }
+
     pub fn load(path: &Path) -> Result<Self, String> {
         match fs::read_to_string(path) {
             Ok(text) => Self::parse(&text).map_err(|e| format!("{}: {e}", path.display())),

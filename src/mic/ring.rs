@@ -15,6 +15,8 @@ pub struct Ring {
     /// Де ми між першим і другим відліком черги.
     position: f64,
     flowing: bool,
+    /// Скільки разів звук закінчився посеред запису.
+    pub underruns: u32,
 }
 
 /// Гладка крива через чотири сусідні відліки (Catmull–Rom).
@@ -29,7 +31,7 @@ impl Ring {
     }
 
     pub fn clear(&mut self) {
-        *self = Self::default();
+        *self = Self { underruns: self.underruns, ..Self::default() };
     }
 
     pub fn pull(&mut self, count: usize, mut put: impl FnMut(usize, f32)) {
@@ -47,6 +49,7 @@ impl Ring {
                     between([a, b, c, d], self.position as f32)
                 }
                 _ => {
+                    self.underruns += u32::from(self.flowing);
                     self.flowing = false; // спершу знову наберемо запас
                     0.0
                 }
@@ -108,6 +111,17 @@ mod tests {
             }
             assert!((1000..3500).contains(&ring.samples.len()), "{} при {drift}", ring.samples.len());
         }
+    }
+
+    #[test]
+    fn counts_underruns_once() {
+        let mut ring = Ring::default();
+        pull(&mut ring, 480);
+        assert_eq!(ring.underruns, 0, "ще нічого не прийшло");
+        ring.push(&[0.5; 2000]);
+        (0..10).for_each(|_| drop(pull(&mut ring, 480)));
+        ring.clear();
+        assert_eq!(ring.underruns, 1);
     }
 
     #[test]

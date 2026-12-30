@@ -31,8 +31,15 @@ use crate::system;
 /// Ім'я мікрофона в `PipeWire`.
 pub const SOURCE: &str = "zone300_mic";
 const RATE: u32 = 48_000;
-/// Гра може вмикати мікрофон на кожну фразу; не смикаємо через це навушники.
+/// Скільки тримати навушники ввімкненими, коли всі пішли. У режимі дзвінка звук зіпсовано, тож недовго.
 const LINGER: Duration = Duration::from_secs(2);
+/// Якісному звуку голосовий канал не заважає, а гра може вмикати мікрофон на кожну фразу:
+/// що довше чекаємо, то рідше губиться її початок.
+const STEREO_LINGER: Duration = Duration::from_secs(30);
+/// Як часто перевіряти, чи не лишився самий індикатор гучності.
+const RECHECK: Duration = Duration::from_secs(5);
+/// Так називаються наші власні з'єднання з `PipeWire`.
+pub const CLIENT: &str = "Zone 300";
 const RETRY: Duration = Duration::from_millis(400);
 
 /// Звідки брати голос.
@@ -51,6 +58,7 @@ struct Demand {
     /// З'єднання мікрофона з програмами.
     links: HashSet<u32>,
     left: Option<Instant>,
+    linger: Duration,
     quit: bool,
 }
 
@@ -79,6 +87,10 @@ impl Shared {
         lock(&self.demand).is_wanted()
     }
 
+    fn is_linked(&self) -> bool {
+        !lock(&self.demand).links.is_empty()
+    }
+
     /// Чекає, поки мікрофон комусь знадобиться. `false` — час завершуватися.
     fn wait(&self) -> bool {
         let idle = |demand: &mut Demand| !demand.quit && !demand.is_wanted();
@@ -89,7 +101,7 @@ impl Shared {
 
 impl Demand {
     fn is_wanted(&self) -> bool {
-        !self.quit && (!self.links.is_empty() || self.left.is_some_and(|at| at.elapsed() < LINGER))
+        !self.quit && (!self.links.is_empty() || self.left.is_some_and(|at| at.elapsed() < self.linger))
     }
 
     fn linked(&mut self, link: u32, from: Option<&str>) {
@@ -141,6 +153,11 @@ impl Mic {
     /// Можна міняти посеред розмови.
     pub fn set_noise(&self, level: u8) {
         self.shared.noise.store(level, Ordering::Relaxed);
+    }
+
+    /// Скільки разів від попереднього виклику комп'ютер не встиг підготувати звук.
+    pub fn take_underruns(&self) -> u32 {
+        std::mem::take(&mut lock(&self.shared.ring).underruns)
     }
 
     pub fn is_running(&self) -> bool {
@@ -244,27 +261,37 @@ fn publish(shared: &Arc<Shared>, quit: pw::channel::Receiver<()>) -> Result<(), 
 }
 
 /// Чи слухає мікрофон хтось, крім індикаторів гучності в налаштуваннях звуку.
-fn has_listener() -> bool {
+/// Якщо так — скільки чекати на повернення, коли він піде.
+fn listener(stereo: bool) -> Option<Duration> {
     let list = |kind| {
         let output = Command::new("pactl").args(["-f", "json", "list", kind]).env("LC_ALL", "C").output();
         output.ok().and_then(|o| serde_json::from_slice::<Vec<serde_json::Value>>(&o.stdout).ok())
     };
     let (Some(sources), Some(outputs)) = (list("sources"), list("source-outputs")) else {
-        return true; // краще зайвий раз увімкнути, ніж мовчати в дзвінку
+        return Some(LINGER); // краще зайвий раз увімкнути, ніж мовчати в дзвінку
     };
     let ours = sources.iter().find(|s| s["name"] == SOURCE).map(|s| &s["index"]);
     let is_real = |o: &&serde_json::Value| o["properties"]["stream.monitor"] != "true";
-    outputs.iter().filter(is_real).any(|o| Some(&o["source"]) == ours)
+    let mut real = outputs.iter().filter(is_real).filter(|o| Some(&o["source"]) == ours).peekable();
+    real.peek()?;
+    // Після власної перевірки мікрофона чекати нема на що.
+    let is_test = real.all(|o| o["properties"]["application.name"] == CLIENT);
+    Some(if stereo && !is_test { STEREO_LINGER } else { LINGER })
 }
 
 /// Поки мікрофон комусь потрібен, забирає голос із навушників, чистить і складає в чергу.
 fn work(shared: &Shared, input: &Input, losses: &UnboundedSender<Loss>) {
     let mut complained = false;
+    let mut misses = 0;
     while shared.wait() {
-        if !has_listener() {
-            thread::sleep(Duration::from_secs(1));
+        let Some(linger) = listener(input.stereo) else {
+            // Щойно під'єднаної програми може ще не бути в списку, а індикатор висить довго.
+            misses += 1;
+            thread::sleep(Duration::from_millis(if misses < 10 { 50 } else { 1000 }));
             continue;
-        }
+        };
+        misses = 0;
+        shared.update(|demand| demand.linger = linger);
         match listen(shared, input, losses) {
             Ok(()) => complained = false,
             Err(e) => {
@@ -279,17 +306,31 @@ fn work(shared: &Shared, input: &Input, losses: &UnboundedSender<Loss>) {
 }
 
 fn listen(shared: &Shared, input: &Input, losses: &UnboundedSender<Loss>) -> Result<(), String> {
-    let mut cleaner = Cleaner::new()?;
+    let mut cleaner = Cleaner::default();
     let mut feed: Box<dyn Feed> = if input.stereo {
         Box::new(StereoFeed::open(&input.address, losses.clone()).map_err(|e| e.to_string())?)
     } else {
         Box::new(CallFeed::open(&input.address).map_err(|e| e.to_string())?)
     };
     let mut block = [0.0; BLOCK];
+    let mut checked = Instant::now();
+    let mut check: Option<JoinHandle<Option<Duration>>> = None;
     while shared.is_wanted() {
         feed.next(&mut block).map_err(|e| e.to_string())?;
-        cleaner.process(&mut block, shared.noise.load(Ordering::Relaxed));
+        cleaner.process(&mut block, shared.noise.load(Ordering::Relaxed))?;
         lock(&shared.ring).push(&block);
+
+        // Перевірка довша за запас звуку, тому йде окремо.
+        if shared.is_linked() && checked.elapsed() > RECHECK {
+            checked = Instant::now();
+            let stereo = input.stereo;
+            check = Some(thread::spawn(move || listener(stereo)));
+        }
+        match check.take_if(|c| c.is_finished()).map(JoinHandle::join) {
+            Some(Ok(Some(linger))) => shared.update(|demand| demand.linger = linger),
+            Some(Ok(None)) if shared.is_linked() => return Ok(()),
+            _ => {}
+        }
     }
     Ok(())
 }
@@ -310,8 +351,8 @@ impl CallFeed {
         let mut command = Command::new("parec");
         command
             .args(["--raw", "--format=float32le", "--rate=48000", "--channels=1", "--latency-msec=20"])
-            .args(["--client-name=Zone 300", "--stream-name=Шумоподавлення"])
-            .arg(format!("--device={source}"));
+            .args([format!("--client-name={CLIENT}"), format!("--device={source}")])
+            .arg("--stream-name=Шумоподавлення");
         Ok(Self(command.stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?))
     }
 }
@@ -386,7 +427,7 @@ mod tests {
 
     #[test]
     fn wanted_while_linked() {
-        let mut demand = Demand { node: Some(68), ..Demand::default() };
+        let mut demand = Demand { node: Some(68), linger: LINGER, ..Demand::default() };
         demand.linked(1, Some("52"));
         demand.linked(2, None);
         assert!(!demand.is_wanted());

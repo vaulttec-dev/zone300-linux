@@ -3,6 +3,7 @@
 //! Запис живе лише в пам'яті цієї програми. Мікрофон лишається відкритим до кінця відтворення:
 //! інакше навушники посеред нього перемкнулися б із режиму дзвінка в режим музики.
 
+use std::fs::File;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -10,6 +11,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{ChildStdout, Command};
 use tokio::time::{sleep, timeout};
 
+use crate::config::Config;
+use crate::mic::CLIENT;
 use crate::{headset, system};
 
 pub const SECONDS: usize = 5;
@@ -68,8 +71,8 @@ fn sound(program: &str, device: &str) -> Command {
     let mut command = Command::new(program);
     command
         .args(["--raw", "--format=s16le", "--rate=16000", "--channels=1", "--latency-msec=60"])
-        .args(["--client-name=Zone 300", "--stream-name=Перевірка мікрофона"])
-        .arg(format!("--device={device}"))
+        .args([format!("--client-name={CLIENT}"), format!("--device={device}")])
+        .arg("--stream-name=Перевірка мікрофона")
         .stderr(Stdio::null())
         .kill_on_drop(true);
     command
@@ -109,11 +112,24 @@ async fn play(sink: &str, voice: &[u8]) -> Result<(), String> {
 }
 
 /// Перевірка на навушниках із цією адресою.
-pub async fn run_on(address: &str, progress: impl Fn(Step)) -> Result<Loudness, String> {
+pub async fn run_on(address: &str, cfg: &Config, progress: impl Fn(Step)) -> Result<Loudness, String> {
+    progress(Step::Preparing);
+    // Щойно змінені налаштування мікрофона служба застосовує за кілька секунд.
+    for _ in 0..60 {
+        if system::mic_matches(address, cfg).await {
+            break;
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
     let missing = "навушників немає серед звукових пристроїв";
     let source = system::mic_source(address).await.ok_or(missing)?;
     let sink = system::speaker_sink(address).await.ok_or(missing)?;
+    // Голос губиться саме тоді, коли в навушниках щось грає. Тиша — теж звук, а запису не заважає.
+    let silence =
+        cfg.music_with_mic.then(|| File::open("/dev/zero")).transpose().map_err(|e| e.to_string())?;
+    let silence = silence.map(|zero| sound("pacat", &sink).arg("--playback").stdin(zero).spawn());
     let loudness = run(&source, &sink, progress).await?;
+    drop(silence);
     // Навушники виходять із режиму дзвінка не відразу; до того часу це виглядало б як справжній дзвінок.
     for _ in 0..80 {
         if !headset::in_call(address) {
@@ -125,7 +141,6 @@ pub async fn run_on(address: &str, progress: impl Fn(Step)) -> Result<Loudness, 
 }
 
 async fn run(source: &str, sink: &str, progress: impl Fn(Step)) -> Result<Loudness, String> {
-    progress(Step::Preparing);
     let mut recorder = sound("parec", source)
         .stdout(Stdio::piped())
         .spawn()
@@ -188,9 +203,7 @@ mod tests {
         let result = run(&format!("{SINK}.monitor"), SINK, |step| steps.lock().unwrap().push(step)).await;
         pactl(&["unload-module", &module]).await;
         assert_eq!(result, Ok(Loudness::Good));
-        let recording = (1..=SECONDS).rev().map(Step::Recording);
-        let expected: Vec<_> =
-            [Step::Preparing].into_iter().chain(recording).chain([Step::Playing]).collect();
+        let expected: Vec<_> = (1..=SECONDS).rev().map(Step::Recording).chain([Step::Playing]).collect();
         assert_eq!(*steps.lock().unwrap(), expected);
     }
 }

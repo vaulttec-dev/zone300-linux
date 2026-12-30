@@ -7,6 +7,7 @@ use std::time::Duration;
 use tokio::process::Command;
 use tokio::time::timeout;
 
+use crate::config::Config;
 use crate::mic;
 
 const LOG_NORMAL: &str = "2";
@@ -50,6 +51,26 @@ pub async fn mic_source(address: &str) -> Option<String> {
     let sources = run("pactl", &["list", "sources", "short"]).await?;
     let ours = sources.lines().any(|line| line.split('\t').nth(1) == Some(mic::SOURCE));
     if ours { Some(mic::SOURCE.into()) } else { pick_node(&sources, "bluez_input", address) }
+}
+
+/// Переводить програми з мікрофона самих навушників на наш: у режимі якісного звуку той мовчить.
+pub async fn move_listeners(address: &str) {
+    let sources = run("pactl", &["list", "sources", "short"]).await.unwrap_or_default();
+    let outputs = run("pactl", &["list", "source-outputs", "short"]).await.unwrap_or_default();
+    for listener in listeners(&sources, &outputs, address) {
+        run("pactl", &["move-source-output", listener, mic::SOURCE]).await;
+    }
+}
+
+/// Номери записів, які йдуть із мікрофона самих навушників.
+fn listeners<'a>(sources: &str, outputs: &'a str, address: &str) -> Vec<&'a str> {
+    let headset = pick_node(sources, "bluez_input", address);
+    let row = sources.lines().find(|line| line.split('\t').nth(1) == headset.as_deref());
+    let Some(source) = row.filter(|_| headset.is_some()).and_then(|line| line.split('\t').next()) else {
+        return vec![];
+    };
+    let columns = |line: &'a str| line.split_once('\t').map(|(id, rest)| (id, rest.split('\t').next()));
+    outputs.lines().filter_map(columns).filter(|(_, from)| *from == Some(source)).map(|(id, _)| id).collect()
 }
 
 /// Мікрофон самих навушників.
@@ -109,10 +130,19 @@ const AUTOSWITCH: &str = "bluetooth.autoswitch-to-headset-profile";
 /// Файл-позначка: автоперемикання вимкнули ми, а не людина.
 const AUTOSWITCH_OFF: &str = "autoswitch-off";
 
+async fn autoswitch() -> bool {
+    run("wpctl", &["settings", AUTOSWITCH]).await.is_some_and(|out| out.contains("true"))
+}
+
+/// Чи встигла служба застосувати налаштування мікрофона.
+pub async fn mic_matches(address: &str, cfg: &Config) -> bool {
+    let ours = mic_source(address).await.as_deref() == Some(mic::SOURCE);
+    ours == cfg.own_mic() && autoswitch().await != cfg.music_with_mic
+}
+
 /// Лишає навушники в режимі якісного звуку, хай би що робили програми. Діє до [`allow_call_mode`].
 pub async fn forbid_call_mode(state: &Path, address: &str) {
-    let on = run("wpctl", &["settings", AUTOSWITCH]).await.is_some_and(|out| out.contains("true"));
-    if on && fs::write(state.join(AUTOSWITCH_OFF), "").is_ok() {
+    if autoswitch().await && fs::write(state.join(AUTOSWITCH_OFF), "").is_ok() {
         run("wpctl", &["settings", AUTOSWITCH, "false"]).await;
     }
     let card = format!("bluez_card.{}", address.replace(':', "_"));
@@ -163,6 +193,14 @@ mod tests {
             Some(100)
         );
         assert_eq!(first_percent("No such entity"), None);
+    }
+
+    #[test]
+    fn listeners_of_headset_mic() {
+        let sources = "7\talsa_input\tPipeWire\n82\tbluez_input.A1:02\tPipeWire\n83\tzone300_mic\tPipeWire\n";
+        let outputs = "9\t82\t5\tPipeWire\n10\t83\t5\tPipeWire\n11\t7\t-\tPipeWire\n12\t82\t-\tPipeWire\n";
+        assert_eq!(listeners(sources, outputs, "A1:02"), ["9", "12"]);
+        assert!(listeners("7\talsa_input\tPipeWire\n", outputs, "A1:02").is_empty());
     }
 
     #[test]

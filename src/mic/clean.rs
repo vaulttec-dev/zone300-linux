@@ -12,35 +12,38 @@ const LIMITS: [f32; 3] = [12.0, 24.0, 100.0];
 /// Стільки рівнів, разом із вимкненим.
 pub const LEVELS: u8 = LIMITS.len() as u8 + 1;
 
+#[derive(Default)]
 pub struct Cleaner {
-    model: DfTract,
+    /// Завантажується близько 0,1 с, тому лише коли знадобиться.
+    model: Option<DfTract>,
     level: u8,
     out: Array2<f32>,
 }
 
 impl Cleaner {
-    pub fn new() -> Result<Self, String> {
-        let model = DfTract::new(DfParams::default(), &RuntimeParams::default_with_ch(1));
-        let model = model.map_err(|e| format!("шумоподавлення не запустилося: {e}"))?;
-        Ok(Self { model, level: 0, out: Array2::zeros((1, BLOCK)) })
-    }
-
     /// `level`: 0 — вимкнено, далі сильніше. Рівень можна міняти посеред розмови.
-    pub fn process(&mut self, block: &mut [f32; BLOCK], level: u8) {
+    pub fn process(&mut self, block: &mut [f32; BLOCK], level: u8) -> Result<(), String> {
         let Some(limit) = level.checked_sub(1).and_then(|i| LIMITS.get(usize::from(i))) else {
             self.level = 0;
-            return;
+            return Ok(());
+        };
+        let failed = |e| format!("шумоподавлення не працює: {e}");
+        let model = if let Some(model) = &mut self.model {
+            model
+        } else {
+            self.out = Array2::zeros((1, BLOCK));
+            let model = DfTract::new(DfParams::default(), &RuntimeParams::default_with_ch(1));
+            self.model.insert(model.map_err(failed)?)
         };
         if self.level != level {
             self.level = level;
-            self.model.set_atten_lim(*limit);
+            model.set_atten_lim(*limit);
         }
-        let input = ArrayView2::from_shape((1, BLOCK), block.as_slice());
-        if let Ok(input) = input
-            && self.model.process(input, self.out.view_mut()).is_ok()
-        {
+        if let Ok(input) = ArrayView2::from_shape((1, BLOCK), block.as_slice()) {
+            model.process(input, self.out.view_mut()).map_err(failed)?;
             block.iter_mut().zip(&self.out).for_each(|(to, from)| *to = *from);
         }
+        Ok(())
     }
 }
 
@@ -111,10 +114,10 @@ mod tests {
         };
         let input: Vec<[f32; BLOCK]> = (0..150).map(|_| std::array::from_fn(|_| noise())).collect();
         let left = |level| {
-            let mut cleaner = Cleaner::new().unwrap();
+            let mut cleaner = Cleaner::default();
             let clean = |block: &[f32; BLOCK]| {
                 let mut block = *block;
-                cleaner.process(&mut block, level);
+                cleaner.process(&mut block, level).unwrap();
                 block
             };
             let out: Vec<_> = input.iter().map(clean).collect();

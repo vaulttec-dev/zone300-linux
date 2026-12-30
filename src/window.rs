@@ -263,8 +263,9 @@ impl App {
         (self.loudness, self.error) = (None, None);
         let (tx, rx) = mpsc::unbounded_channel();
         let steps = stream::unfold(rx, |mut rx| async { rx.recv().await.map(|message| (message, rx)) });
+        let cfg = self.cfg.clone();
         let run = cosmic::task::future(async move {
-            let result = mictest::run_on(&address, |step| {
+            let result = mictest::run_on(&address, &cfg, |step| {
                 let _ = tx.send(Message::TestStep(step));
             });
             Message::TestDone(result.await)

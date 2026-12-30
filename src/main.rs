@@ -192,7 +192,7 @@ async fn test(cfg: &Config) -> Result<(), String> {
     if headset::in_call(&address) {
         return Err("триває дзвінок, перевірте мікрофон після нього".into());
     }
-    let loudness = mictest::run_on(&address, |step| match step {
+    let loudness = mictest::run_on(&address, cfg, |step| match step {
         mictest::Step::Preparing => println!("Вмикаю мікрофон…"),
         mictest::Step::Recording(left) => println!("Говоріть: {left}"),
         mictest::Step::Playing => println!("Слухайте запис."),
