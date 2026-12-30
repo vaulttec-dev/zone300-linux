@@ -139,7 +139,7 @@ fn headset(app: &App) -> Element<'_, Message> {
         .spacing(theme::spacing().space_xs)
         .align_y(Alignment::Center);
         let builder = item::builder(Setting::Sidetone.title())
-            .description("Наскільки гучно ви чуєте себе. Інші цього не чують");
+            .description("Щоб у розмові не говорити заголосно. Інші цього не чують");
         list = list.add(builder.control(control));
     }
     for (setting, description) in [
