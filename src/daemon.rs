@@ -33,6 +33,16 @@ const REASON_DELAY: Duration = Duration::from_millis(700);
 /// Скільки після підключення чекати на появу навушників у `PipeWire`.
 const ROUTE_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Скільки перевірок поспіль мікрофона має не бути, щоб узятися за ремонт, і скільки разів пробувати.
+const MIC_MISSES: u32 = 3;
+const MIC_REPAIRS: u32 = 3;
+/// За більших утрат домальований голос уже чутно рветься.
+const BAD_STEREO_PERCENT: f64 = 8.0;
+/// За скільки останніх секунд рахувати ці втрати.
+const STEREO_WINDOW_S: f64 = 6.0;
+/// Скільки після поганого дзвінка не повертатися до якісного звуку з мікрофоном.
+const STEREO_PAUSE: Duration = Duration::from_mins(10);
+
 /// Те, що повертається в головний цикл із фонових задач.
 enum Wake {
     Disconnected { by_sleep: bool },
@@ -126,6 +136,15 @@ impl Call {
         }
     }
 
+    /// Втрати за останні секунди, %. `None`, поки дзвінок надто короткий.
+    fn recent_loss(&self, now: f64) -> Option<f64> {
+        let since = now - STEREO_WINDOW_S;
+        let recent = self.all.losses.iter().rev().take_while(|(t, ..)| *t >= since);
+        let lost = recent.map(|(.., n)| n).sum();
+        (since >= self.started + STARTUP_S)
+            .then(|| losses::round(losses::loss_percent(lost, STEREO_WINDOW_S), 1))
+    }
+
     fn summary(&self, why: &str, now: f64) -> CallEnd {
         let seconds = now - self.started;
         let rhythm = losses::rhythm(&self.all.losses);
@@ -181,6 +200,9 @@ pub struct Daemon {
     mic_losses: UnboundedSender<Loss>,
     /// Типовим був мікрофон навушників, і після зміни режиму ним має стати новий.
     adopt_mic: bool,
+    mic_misses: u32,
+    mic_repairs: u32,
+    stereo_paused_until: Option<Instant>,
 }
 
 impl Daemon {
@@ -207,6 +229,9 @@ impl Daemon {
             mic: None,
             mic_losses,
             adopt_mic: false,
+            mic_misses: 0,
+            mic_repairs: 0,
+            stereo_paused_until: None,
         };
 
         let rule = |interface: &'static str, member: &'static str| {
@@ -314,6 +339,8 @@ impl Daemon {
         match (interface.as_str(), flag("Connected")) {
             (DEVICE, Some(true)) => self.connected().await,
             (DEVICE, Some(false)) => {
+                // Навушники можуть повернутися за мить, і WirePlumber має створити їм мікрофон.
+                system::allow_call_mode(&self.store.dir).await;
                 let (wake, by_sleep) = (self.wake.clone(), self.sleeping);
                 tokio::spawn(async move {
                     sleep(REASON_DELAY).await;
@@ -357,6 +384,7 @@ impl Daemon {
         let link = link.into_iter().find(|l| l.address == device.address && l.is_acl());
         let by = link.map(|l| if l.outgoing { "pc" } else { "headset" }.to_owned());
         self.reason = None;
+        (self.mic_misses, self.mic_repairs) = (0, 0);
         self.last_audio = Some(unix_time());
         self.policy.stop();
         self.route_until = Some(Instant::now() + ROUTE_TIMEOUT);
@@ -412,6 +440,7 @@ impl Daemon {
             }
         }
         self.log(Event::Disconnected { reason, in_call, idle_seconds: idle });
+        self.sync_mic().await;
     }
 
     /// `zone300 pause` кладе у файл час, до якого не підключати; порожній файл — до `resume`.
@@ -465,7 +494,8 @@ impl Daemon {
 
     /// Приводить власний мікрофон у відповідність до налаштувань і з'єднання.
     async fn sync_mic(&mut self) {
-        let (noise, stereo) = (self.cfg.noise_suppression, self.cfg.music_with_mic);
+        let paused = self.stereo_paused_until.is_some_and(|until| Instant::now() < until);
+        let (noise, stereo) = (self.cfg.noise_suppression, self.cfg.music_with_mic && !paused);
         let device = self.device.as_ref().filter(|d| d.connected && !self.sleeping && self.cfg.own_mic());
         let input = device.map(|d| Input { address: d.address.clone(), stereo });
         match (&self.mic, &input) {
@@ -474,6 +504,11 @@ impl Daemon {
                 return mic.set_noise(noise);
             }
             _ => {}
+        }
+        if let Some(Input { address, stereo: true }) = &input
+            && !system::mic_is_healthy(address).await
+        {
+            return; // спробуємо за кілька секунд
         }
         if self.is_connected() {
             let current = system::defaults().await.source.unwrap_or_default();
@@ -489,6 +524,50 @@ impl Daemon {
             Err(e) => {
                 eprintln!("не вдалося ввімкнути власний мікрофон: {e}");
                 None
+            }
+        });
+    }
+
+    /// Якісний звук не вартий розмови, яку неможливо слухати.
+    fn check_stereo(&mut self, now: f64) {
+        let in_use = self.mic.as_ref().is_some_and(Mic::is_in_stereo_use);
+        if let Some(loss_percent) = self.call.as_ref().filter(|_| in_use).and_then(|c| c.recent_loss(now))
+            && loss_percent > BAD_STEREO_PERCENT
+        {
+            eprintln!("губиться {loss_percent}% голосу, переходжу у звичайний режим дзвінка");
+            self.stereo_paused_until = Some(Instant::now() + STEREO_PAUSE);
+            self.log(Event::StereoPaused { loss_percent });
+        }
+    }
+
+    /// Повертає мікрофон, якщо `WirePlumber` його не створив або втратив.
+    async fn check_mic(&mut self, device: &Device) {
+        if system::mic_is_healthy(&device.address).await {
+            (self.mic_misses, self.mic_repairs) = (0, 0);
+            return;
+        }
+        // Канал дзвінка про розмову не свідчить: у застряглому режимі дзвінка його тримає й сама музика.
+        if system::headset_mic_in_use(&device.address).await {
+            self.mic_misses = 0;
+            return;
+        }
+        self.mic_misses += 1;
+        if self.mic_misses < MIC_MISSES || self.mic_repairs >= MIC_REPAIRS {
+            return;
+        }
+        self.mic_misses = 0;
+        self.mic_repairs += 1;
+        if self.route_until.is_some() {
+            self.route_until = Some(Instant::now() + ROUTE_TIMEOUT);
+        }
+        self.adopt_mic |= self.cfg.make_default; // поки мікрофона не було, система взяла інший
+        eprintln!("мікрофон навушників зник із системи, повертаю");
+        self.log(Event::MicRepair);
+        system::leave_call_mode(&device.address).await;
+        let (bus, path) = (self.bus.clone(), device.path.clone());
+        tokio::spawn(async move {
+            if let Err(e) = bluez::reconnect_handsfree(&bus, &path).await {
+                eprintln!("не вдалося повернути мікрофон: {e}");
             }
         });
     }
@@ -601,6 +680,9 @@ impl Daemon {
         };
         let old = std::mem::replace(&mut self.cfg, fresh);
         self.policy.max_interval = Duration::from_secs(self.cfg.max_interval.into());
+        if old.music_with_mic != self.cfg.music_with_mic {
+            self.stereo_paused_until = None;
+        }
         if !self.cfg.autoconnect {
             self.policy.stop();
         } else if !old.autoconnect && !self.is_connected() {
@@ -638,6 +720,10 @@ impl Daemon {
             self.adopt_mic = !system::set_default_source(&source).await;
         }
         if self.mic.as_ref().is_some_and(|m| m.input.stereo) {
+            if system::mic_is_healthy(&device.address).await {
+                // міг перезапуститися WirePlumber або миттєво перепідключитися навушники
+                system::forbid_call_mode(&self.store.dir, &device.address).await;
+            }
             system::move_listeners(&device.address).await;
         }
         if self.cfg.make_default && self.route_until.is_some_and(|until| Instant::now() < until) {
@@ -646,6 +732,11 @@ impl Daemon {
         let voice = hci::links(device.adapter_index())
             .is_ok_and(|links| links.iter().any(|l| l.address == device.address && l.is_voice()));
         let now = unix_time();
+        self.check_mic(device).await;
+        self.check_stereo(now);
+        if voice && let Some(until) = self.stereo_paused_until.as_mut().filter(|t| **t > Instant::now()) {
+            *until = Instant::now() + STEREO_PAUSE;
+        }
         match &self.call {
             None if voice => self.start_call(&device.address).await,
             Some(_) if !voice => self.end_call("ended").await,
@@ -670,6 +761,17 @@ mod tests {
         call.feed(&Line::Kernel("Bluetooth: hci0: corrupted SCO packet".into()));
         let end = call.summary("ended", 116.0);
         assert_eq!((end.lost, end.seconds, end.loss_percent, end.kernel_corrupted), (2, 16.0, 0.1, 1));
+    }
+
+    #[tokio::test]
+    async fn recent_loss_ignores_old_and_startup() {
+        let mut call = Call::new(100.0);
+        for i in 0..100 {
+            call.feed(&Line::Lost((103.0 + f64::from(i) * 0.01, 1, 1)));
+        }
+        assert_eq!(call.recent_loss(105.0), None, "ще замало даних");
+        assert_eq!(call.recent_loss(108.0), Some(12.5));
+        assert_eq!(call.recent_loss(115.0), Some(0.0));
     }
 
     #[test]

@@ -53,6 +53,12 @@ pub enum Event {
     Mark {
         text: String,
     },
+    /// Мікрофон навушників зник із системи; служба повертає його.
+    MicRepair,
+    /// Голос надто губився, тож якісний звук поступився звичайному режиму дзвінка.
+    StereoPaused {
+        loss_percent: f64,
+    },
     CallStart {
         mic_before: Option<u8>,
         battery: Option<u8>,

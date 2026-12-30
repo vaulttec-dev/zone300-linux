@@ -5,6 +5,7 @@ systemctl --user disable --now zone300.service 2>/dev/null || true
 rm -f "$HOME/.config/systemd/user/zone300.service" "$HOME/.local/bin/zone300"
 rm -f "$HOME/.local/share/applications/dev.vaulttec.zone300.desktop"
 rm -f "$HOME/.config/pipewire/pipewire-pulse.conf.d/50-chrome-no-mic-agc.conf"
+rm -f "$HOME/.config/wireplumber/wireplumber.conf.d/50-zone300-voice-buffer.conf"
 systemctl --user daemon-reload
 echo "Прибрано. Лишилися: ~/.local/state/zone300 (журнал) і ~/.config/zone300 (налаштування)."
-echo "Правило для Chrome перестане діяти після: systemctl --user restart pipewire-pulse"
+echo "Правила для Chrome і голосу перестануть діяти після: systemctl --user restart wireplumber pipewire-pulse"

@@ -62,6 +62,13 @@ pub async fn move_listeners(address: &str) {
     }
 }
 
+/// Чи пише щось із самих навушників: програма або наше шумоподавлення для неї.
+pub async fn headset_mic_in_use(address: &str) -> bool {
+    let sources = run("pactl", &["list", "sources", "short"]).await.unwrap_or_default();
+    let outputs = run("pactl", &["list", "source-outputs", "short"]).await.unwrap_or_default();
+    !listeners(&sources, &outputs, address).is_empty()
+}
+
 /// Номери записів, які йдуть із мікрофона самих навушників.
 fn listeners<'a>(sources: &str, outputs: &'a str, address: &str) -> Vec<&'a str> {
     let headset = pick_node(sources, "bluez_input", address);
@@ -140,16 +147,37 @@ pub async fn mic_matches(address: &str, cfg: &Config) -> bool {
     ours == cfg.own_mic() && autoswitch().await != cfg.music_with_mic
 }
 
-/// Лишає навушники в режимі якісного звуку, хай би що робили програми. Діє до [`allow_call_mode`].
-pub async fn forbid_call_mode(state: &Path, address: &str) {
-    if autoswitch().await && fs::write(state.join(AUTOSWITCH_OFF), "").is_ok() {
-        run("wpctl", &["settings", AUTOSWITCH, "false"]).await;
-    }
+/// Чи є в навушників постійний мікрофон, через який `WirePlumber` вмикає і вимикає режим дзвінка.
+/// Без нього програми не бачать мікрофона або навушники після розмови лишаються в режимі дзвінка.
+///
+/// `WirePlumber` створює його один раз, щойно навушники підключилися, і лише з увімкненим автоперемиканням.
+pub async fn mic_is_healthy(address: &str) -> bool {
+    let Some(sources) = run("pactl", &["list", "sources", "short"]).await else { return true };
+    has_permanent_mic(&sources, address) || !autoswitch().await
+}
+
+/// Мікрофон самого режиму дзвінка називається інакше: з підкресленнями й номером.
+fn has_permanent_mic(sources: &str, address: &str) -> bool {
+    sources
+        .lines()
+        .any(|l| l.split('\t').nth(1).and_then(|n| n.strip_prefix("bluez_input.")) == Some(address))
+}
+
+/// Виводить навушники з режиму дзвінка, якщо вони в ньому застрягли.
+pub async fn leave_call_mode(address: &str) {
     let card = format!("bluez_card.{}", address.replace(':', "_"));
     let cards = run("pactl", &["list", "cards"]).await.unwrap_or_default();
     if active_profile(&cards, &card).is_some_and(|p| p.starts_with("headset")) {
         run("pactl", &["set-card-profile", &card, "a2dp-sink"]).await;
     }
+}
+
+/// Лишає навушники в режимі якісного звуку, хай би що робили програми. Діє до [`allow_call_mode`].
+pub async fn forbid_call_mode(state: &Path, address: &str) {
+    if autoswitch().await && fs::write(state.join(AUTOSWITCH_OFF), "").is_ok() {
+        run("wpctl", &["settings", AUTOSWITCH, "false"]).await;
+    }
+    leave_call_mode(address).await;
 }
 
 pub async fn allow_call_mode(state: &Path) {
@@ -201,6 +229,13 @@ mod tests {
         let outputs = "9\t82\t5\tPipeWire\n10\t83\t5\tPipeWire\n11\t7\t-\tPipeWire\n12\t82\t-\tPipeWire\n";
         assert_eq!(listeners(sources, outputs, "A1:02"), ["9", "12"]);
         assert!(listeners("7\talsa_input\tPipeWire\n", outputs, "A1:02").is_empty());
+    }
+
+    #[test]
+    fn permanent_mic_differs_from_call_mic() {
+        let call_only = "7\talsa_input\tx\n8\tbluez_input.A1_02.0\tx\n";
+        assert!(!has_permanent_mic(call_only, "A1:02"));
+        assert!(has_permanent_mic("8\tbluez_input.A1:02\tx\n", "A1:02"));
     }
 
     #[test]

@@ -64,6 +64,15 @@ pub async fn find(bus: &Connection, cfg: &Config) -> zbus::Result<Option<Device>
     Ok(objects.into_iter().find_map(device))
 }
 
+/// Перепідключає лише голосову частину навушників; музика при цьому не переривається.
+pub async fn reconnect_handsfree(bus: &Connection, path: &str) -> zbus::Result<()> {
+    const HANDSFREE: &str = "0000111e-0000-1000-8000-00805f9b34fb";
+    bus.call_method(Some(BLUEZ), path, Some(DEVICE), "DisconnectProfile", &HANDSFREE).await?;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    bus.call_method(Some(BLUEZ), path, Some(DEVICE), "ConnectProfile", &HANDSFREE).await?;
+    Ok(())
+}
+
 pub async fn get<T>(bus: &Connection, path: &str, interface: &str, property: &str) -> Option<T>
 where
     T: TryFrom<OwnedValue>,

@@ -92,7 +92,7 @@ fn microphone(app: &App) -> Element<'_, Message> {
         )
         .add(
             item::builder("Якісний звук разом із мікрофоном")
-                .description("Для ігор: звук не псується, але голос може трохи рватися")
+                .description("Для ігор. Якщо голос рветься, програма сама вмикає звичайний режим")
                 .toggler(app.cfg.music_with_mic, |on| {
                     Message::SetConfig("music_with_mic", ConfigValue::Flag(on))
                 }),

@@ -155,6 +155,12 @@ impl Mic {
         self.shared.noise.store(level, Ordering::Relaxed);
     }
 
+    /// Чи слухає якісний режим справжня програма, а не наша перевірка мікрофона.
+    pub fn is_in_stereo_use(&self) -> bool {
+        let demand = lock(&self.shared.demand);
+        self.input.stereo && !demand.links.is_empty() && demand.linger == STEREO_LINGER
+    }
+
     /// Скільки разів від попереднього виклику комп'ютер не встиг підготувати звук.
     pub fn take_underruns(&self) -> u32 {
         std::mem::take(&mut lock(&self.shared.ring).underruns)
