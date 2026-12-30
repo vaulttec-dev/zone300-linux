@@ -40,14 +40,29 @@ pub enum Loudness {
     Clipped,
 }
 
+/// Гучність найгучнішої десятої частини секунди: паузи між словами не мають значення.
+fn loudest(samples: &[i16]) -> f64 {
+    let rms = |chunk: &[i16]| {
+        let energy: f64 = chunk.iter().map(|s| f64::from(*s).powi(2)).sum();
+        (energy / chunk.len() as f64).sqrt()
+    };
+    samples.chunks(RATE / 10).map(rms).fold(0.0, f64::max)
+}
+
+/// Підсилює тихий запис, щоб його було чути за будь-якої гучності навушників: для музики й розмов
+/// вона в них окрема. Про справжню гучність голосу каже [`Loudness`].
+fn audible(samples: &[i16]) -> Vec<u8> {
+    const TARGET: f64 = 8000.0; // близько -12 дБ, як у музики
+    const MAX_GAIN: f64 = 16.0; // більше — чути буде вже самий шум
+    let peak = samples.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
+    let limit = 32_000.0 / f64::from(peak.max(1));
+    let gain = (TARGET / loudest(samples).max(1.0)).min(limit).clamp(1.0, MAX_GAIN);
+    samples.iter().flat_map(|s| ((f64::from(*s) * gain) as i16).to_le_bytes()).collect()
+}
+
 impl Loudness {
-    /// За найгучнішою десятою частиною секунди: паузи між словами не мають значення.
     fn of(samples: &[i16]) -> Self {
-        let rms = |chunk: &[i16]| {
-            let energy: f64 = chunk.iter().map(|s| f64::from(*s).powi(2)).sum();
-            (energy / chunk.len() as f64).sqrt()
-        };
-        let loudest = samples.chunks(RATE / 10).map(rms).fold(0.0, f64::max);
+        let loudest = loudest(samples);
         let clipped = samples.iter().filter(|s| s.unsigned_abs() >= 32_700).count();
         match loudest {
             _ if clipped > samples.len() / 1000 => Self::Clipped,
@@ -147,6 +162,8 @@ async fn run(source: &str, sink: &str, progress: impl Fn(Step)) -> Result<Loudne
         .map_err(|e| format!("не вдалося відкрити мікрофон: {e}"))?;
     let mut mic = recorder.stdout.take().ok_or("не вдалося відкрити мікрофон")?;
     let voice = record(&mut mic, &progress).await?;
+    let samples: Vec<i16> = voice.as_chunks().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
+    let voice = audible(&samples);
     progress(Step::Playing);
     let mut unused = [0; 4096];
     tokio::select! {
@@ -156,7 +173,6 @@ async fn run(source: &str, sink: &str, progress: impl Fn(Step)) -> Result<Loudne
             return Err("мікрофон від'єднався під час відтворення".into());
         }
     }
-    let samples: Vec<i16> = voice.as_chunks().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
     Ok(Loudness::of(&samples))
 }
 
@@ -181,6 +197,17 @@ mod tests {
         ] {
             assert_eq!(Loudness::of(&tone(peak)), expected, "{peak}");
         }
+    }
+
+    #[test]
+    fn quiet_recording_is_amplified() {
+        let peak = |peak: f64| {
+            let bytes = audible(&tone(peak));
+            bytes.as_chunks().0.iter().map(|b| i16::from_le_bytes(*b).unsigned_abs()).max().unwrap()
+        };
+        assert!((11_000..11_600).contains(&peak(1000.0)), "тихий голос стає нормальним");
+        assert!((1500..=1600).contains(&peak(100.0)), "шум не роздуваємо без меж");
+        assert!((19_990..=20_000).contains(&peak(20_000.0)), "гучне не чіпаємо");
     }
 
     /// Замість навушників — тимчасовий віртуальний пристрій, у якому весь час звучить тон.
