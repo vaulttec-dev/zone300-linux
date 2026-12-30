@@ -28,6 +28,8 @@ if ! cmp -s config/50-zone300-voice-buffer.conf "$voice/50-zone300-voice-buffer.
     echo "Запас голосу проти обривань запрацює після: systemctl --user restart wireplumber"
 fi
 
+aac/install.sh || echo "Кодек AAC не додано, навушники й далі працюватимуть через SBC" >&2
+
 systemctl --user daemon-reload
 systemctl --user enable zone300.service
 systemctl --user restart zone300.service

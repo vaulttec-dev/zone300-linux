@@ -1,5 +1,6 @@
 //! Доступ до `PipeWire`, `WirePlumber` і журналу ядра через їхні програми. Усе працює без root.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
@@ -19,6 +20,20 @@ async fn run(program: &str, args: &[&str]) -> Option<String> {
     command.args(args).env("LC_ALL", "C").kill_on_drop(true);
     let output = timeout(Duration::from_secs(3), command.output()).await.ok()?.ok()?;
     output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Сповіщення на робочому столі.
+pub async fn notify(title: &str, text: &str) {
+    let send = async {
+        let bus = zbus::Connection::session().await?;
+        let hints: HashMap<&str, zbus::zvariant::Value> = HashMap::new();
+        let body = ("Zone 300", 0u32, "audio-headset", title, text, &[] as &[&str], hints, -1i32);
+        let (name, path) = ("org.freedesktop.Notifications", "/org/freedesktop/Notifications");
+        bus.call_method(Some(name), path, Some(name), "Notify", &body).await.map(|_| ())
+    };
+    if let Ok(Err(e)) = timeout(Duration::from_secs(3), send).await {
+        eprintln!("не вдалося показати сповіщення: {e}");
+    }
 }
 
 /// Чи ядро щойно саме закрило завислий канал. `BlueZ` показує це як від'єднання з комп'ютера.

@@ -1,6 +1,6 @@
 [package]
 name = "zone300"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.93"
 description = "Навушники Logitech Zone 300 під Linux: налаштування, автопідключення й журнал якості дзвінків"

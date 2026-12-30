@@ -39,7 +39,9 @@ const MIC_REPAIRS: u32 = 3;
 /// За більших утрат домальований голос уже чутно рветься.
 const BAD_STEREO_PERCENT: f64 = 8.0;
 /// За скільки останніх секунд рахувати ці втрати.
-const STEREO_WINDOW_S: f64 = 3.0;
+const STEREO_WINDOW_S: f64 = 6.0;
+/// Перші секунди після ввімкнення не показові: навушники ще перебудовують з'єднання.
+const STEREO_SETTLE_S: f64 = 3.0;
 
 /// Те, що повертається в головний цикл із фонових задач.
 enum Wake {
@@ -134,12 +136,12 @@ impl Call {
         }
     }
 
-    /// Втрати за останні секунди, %. `None`, поки дзвінок надто короткий.
-    fn recent_loss(&self, now: f64) -> Option<f64> {
+    /// Втрати за останні секунди, %. `None`, поки якісний режим працює надто мало.
+    fn recent_loss(&self, stereo_since: f64, now: f64) -> Option<f64> {
         let since = now - STEREO_WINDOW_S;
         let recent = self.all.losses.iter().rev().take_while(|(t, ..)| *t >= since);
         let lost = recent.map(|(.., n)| n).sum();
-        (since >= self.started + STARTUP_S)
+        (since >= stereo_since.max(self.started) + STEREO_SETTLE_S)
             .then(|| losses::round(losses::loss_percent(lost, STEREO_WINDOW_S), 1))
     }
 
@@ -533,8 +535,9 @@ impl Daemon {
     /// Якісний звук не вартий розмови, яку неможливо слухати. Вимикаємо його зовсім: інакше кожна
     /// наступна розмова починалася б із рваного голосу.
     async fn check_stereo(&mut self, now: f64) {
-        let in_use = self.mic.as_ref().is_some_and(Mic::is_in_stereo_use);
-        if let Some(loss_percent) = self.call.as_ref().filter(|_| in_use).and_then(|c| c.recent_loss(now))
+        let since = self.mic.as_ref().filter(|m| m.is_in_stereo_use()).and_then(Mic::stereo_since);
+        if let (Some(call), Some(since)) = (&self.call, since)
+            && let Some(loss_percent) = call.recent_loss(since, now)
             && loss_percent > BAD_STEREO_PERCENT
         {
             eprintln!("губиться {loss_percent}% голосу, вимикаю якісний звук разом із мікрофоном");
@@ -544,6 +547,13 @@ impl Daemon {
                 eprintln!("не вдалося зберегти налаштування: {e}");
             }
             self.sync_mic().await;
+            system::notify(
+                "Якісний звук разом із мікрофоном вимкнено",
+                &format!(
+                    "Губилося {loss_percent:.0}% вашого голосу. Звук тепер як у дзвінку, зате вас добре чути."
+                ),
+            )
+            .await;
         }
     }
 
@@ -770,9 +780,10 @@ mod tests {
         for i in 0..100 {
             call.feed(&Line::Lost((103.0 + f64::from(i) * 0.01, 1, 1)));
         }
-        assert_eq!(call.recent_loss(103.5), None, "ще замало даних");
-        assert_eq!(call.recent_loss(105.0), Some(25.0));
-        assert_eq!(call.recent_loss(115.0), Some(0.0));
+        assert_eq!(call.recent_loss(100.0, 108.5), None, "ще замало даних");
+        assert_eq!(call.recent_loss(100.0, 109.0), Some(12.5));
+        assert_eq!(call.recent_loss(100.0, 115.0), Some(0.0));
+        assert_eq!(call.recent_loss(101.0, 109.0), None, "режим увімкнено посеред розмови");
     }
 
     #[test]

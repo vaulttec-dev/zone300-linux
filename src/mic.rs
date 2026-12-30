@@ -7,6 +7,7 @@ mod ring;
 mod voice;
 
 use std::collections::{HashSet, VecDeque};
+use std::fs::File;
 use std::io::{self, Read};
 use std::os::fd::AsRawFd;
 use std::process::{Child, Command, Stdio};
@@ -69,6 +70,8 @@ struct Shared {
     demand: Mutex<Demand>,
     changed: Condvar,
     input: Mutex<Input>,
+    /// Відколи голос іде каналом якісного режиму.
+    stereo_since: Mutex<Option<f64>>,
     ring: Mutex<Ring>,
     noise: AtomicU8,
 }
@@ -135,6 +138,7 @@ impl Mic {
             demand: Mutex::default(),
             changed: Condvar::new(),
             input: Mutex::new(input),
+            stereo_since: Mutex::default(),
             ring: Mutex::default(),
             noise: AtomicU8::new(noise),
         });
@@ -175,6 +179,10 @@ impl Mic {
     pub fn is_in_stereo_use(&self) -> bool {
         let demand = lock(&self.shared.demand);
         self.is_stereo() && !demand.links.is_empty() && demand.linger == STEREO_LINGER
+    }
+
+    pub fn stereo_since(&self) -> Option<f64> {
+        *lock(&self.shared.stereo_since)
     }
 
     /// Скільки разів від попереднього виклику комп'ютер не встиг підготувати звук.
@@ -318,7 +326,9 @@ fn work(shared: &Shared, losses: &UnboundedSender<Loss>) {
         };
         misses = 0;
         shared.update(|demand| demand.linger = linger);
-        match listen(shared, &input, losses) {
+        let result = listen(shared, &input, losses);
+        *lock(&shared.stereo_since) = None;
+        match result {
             Ok(()) => complained = false,
             Err(e) => {
                 if !std::mem::replace(&mut complained, true) {
@@ -338,6 +348,7 @@ fn listen(shared: &Shared, input: &Input, losses: &UnboundedSender<Loss>) -> Res
     } else {
         Box::new(CallFeed::open(&input.address).map_err(|e| e.to_string())?)
     };
+    *lock(&shared.stereo_since) = input.stereo.then(unix_time);
     let mut block = [0.0; BLOCK];
     let mut checked = Instant::now();
     let mut check: Option<JoinHandle<Option<Duration>>> = None;
@@ -366,27 +377,47 @@ trait Feed {
     fn next(&mut self, block: &mut [f32; BLOCK]) -> io::Result<()>;
 }
 
-struct CallFeed(Child);
+/// Програма, яка закінчується разом із нами.
+struct Helper(Child);
+
+struct CallFeed {
+    voice: Helper,
+    /// Коли в навушниках нічого не грає, вони щошість секунд замовкають на 0,7 с. Тиша — теж звук.
+    _silence: Option<Helper>,
+}
 
 impl CallFeed {
     fn open(address: &str) -> io::Result<Self> {
-        let sources = Command::new("pactl").args(["list", "sources", "short"]).output()?;
-        let sources = String::from_utf8_lossy(&sources.stdout);
-        let source = system::pick_node(&sources, "bluez_input", address);
+        let find = |kind: &str, prefix: &str| -> io::Result<Option<String>> {
+            let nodes = Command::new("pactl").args(["list", kind, "short"]).output()?;
+            Ok(system::pick_node(&String::from_utf8_lossy(&nodes.stdout), prefix, address))
+        };
+        let source = find("sources", "bluez_input")?;
         let source = source.ok_or_else(|| io::Error::other("навушників немає серед мікрофонів"))?;
+        let silence = find("sinks", "bluez_output")?.and_then(|sink| {
+            let mut command = Command::new("pacat");
+            command
+                .args(["--playback", "--raw", "--format=s16le", "--rate=16000", "--channels=1"])
+                .args([format!("--client-name={CLIENT}"), format!("--device={sink}")])
+                .args(["--latency-msec=200", "--stream-name=Тиша для мікрофона"]);
+            let zero = File::open("/dev/zero").ok()?;
+            command.stdin(zero).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok()
+        });
         let mut command = Command::new("parec");
         command
             .args(["--raw", "--format=float32le", "--rate=48000", "--channels=1", "--latency-msec=20"])
             .args([format!("--client-name={CLIENT}"), format!("--device={source}")])
             .arg("--stream-name=Шумоподавлення");
-        Ok(Self(command.stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?))
+        let _silence = silence.map(Helper);
+        let voice = Helper(command.stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?);
+        Ok(Self { voice, _silence })
     }
 }
 
 impl Feed for CallFeed {
     fn next(&mut self, block: &mut [f32; BLOCK]) -> io::Result<()> {
         let mut bytes = [0; BLOCK * 4];
-        let output = self.0.stdout.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
+        let output = self.voice.0.stdout.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
         let mut ready = libc::pollfd { fd: output.as_raw_fd(), events: libc::POLLIN, revents: 0 };
         // SAFETY: один pollfd, який живе до кінця виклику.
         if unsafe { libc::poll(&raw mut ready, 1, 3000) } == 0 {
@@ -398,7 +429,7 @@ impl Feed for CallFeed {
     }
 }
 
-impl Drop for CallFeed {
+impl Drop for Helper {
     fn drop(&mut self) {
         let _ = self.0.kill(); // міг уже завершитися
         let _ = self.0.wait();
